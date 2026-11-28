@@ -1557,6 +1557,7 @@ async def _force_join_message_guard(update: Update, context: ContextTypes.DEFAUL
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("ai_video_flow", None)
+    context.user_data.pop("canva_edu_email_flow", None)
     context.user_data.pop("netflix_profile_flow", None)
     user = update.effective_user
     log.info(f"[START] received /start")
@@ -1683,6 +1684,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def show_shop(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("ai_video_flow", None)
+    context.user_data.pop("canva_edu_email_flow", None)
     context.user_data.pop("netflix_profile_flow", None)
     if not await _check_membership_for_update(update, context):
         await _send_join_message(update)
@@ -2198,6 +2200,91 @@ async def _handle_netflix_profile_text(update, context, text: str) -> bool:
     return True
 
 
+# ─── Canva EDU invitation checkout (Berry Store product 2, variant 14) ──────
+
+def _needs_canva_edu(product_id, variant_id):
+    return str(product_id) == "2" and str(variant_id) == "14"
+
+
+def _valid_canva_email(value):
+    if not isinstance(value, str) or len(value) > 254 or value.count("@") != 1:
+        return False
+    local, domain = value.split("@")
+    if not 1 <= len(local) <= 64 or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+", local):
+        return False
+    if local.startswith(".") or local.endswith(".") or ".." in local:
+        return False
+    labels = domain.split(".")
+    return (len(labels) >= 2 and bool(re.fullmatch(r"[A-Za-z]{2,63}", labels[-1]))
+            and all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+                    for label in labels))
+
+
+async def _notify_canva_edu_owner(context, order, order_id):
+    if not _needs_canva_edu(order.get("product_id"), order.get("variant_id")):
+        return
+    email = order.get("canva_edu_email")
+    if not _valid_canva_email(email):
+        # Historical orders may predate email collection. Never fabricate an address.
+        try:
+            await context.bot.send_message(chat_id=ADMIN_ID,
+                text=f"⚠️ Canva EDU order {order_id}: email belum direkodkan. Hubungi customer melalui Support.")
+        except Exception:
+            pass
+        return
+    try:
+        await context.bot.send_message(chat_id=ADMIN_ID, text=email, parse_mode=None)
+    except Exception as exc:
+        log.warning("[CANVA_EDU] owner email delivery failed order=%s error=%s", order_id, type(exc).__name__)
+        try:
+            await context.bot.send_message(chat_id=ADMIN_ID,
+                text=f"⚠️ Canva EDU order {order_id}: email delivery failed. Retrieve using /canvaemail {order_id}.")
+        except Exception:
+            pass
+
+
+async def _start_canva_edu_email(update, context, pid, variant):
+    if await _offer_existing_unpaid_order(update, context):
+        return
+    context.user_data["canva_edu_email_flow"] = {
+        "product_id": pid,
+        "variant_id": int(variant["id"]),
+        "variant_label": str(variant["variant_name"]).strip(),
+        "variant_price": float(variant["price"]),
+    }
+    await _safe_edit_or_send(
+        update.callback_query,
+        "📧 CANVA EDU\n\nSila masukkan alamat email untuk menerima invitation Canva EDU.\n\n"
+        "Contoh: lucas@gmail.com\n\nPastikan email anda betul.",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("⬅️ Back to Variants", callback_data=f"product_{pid}")
+        ]]),
+    )
+
+
+async def _handle_canva_edu_email_text(update, context, text):
+    flow = context.user_data.get("canva_edu_email_flow")
+    if not isinstance(flow, dict):
+        return False
+    if text == "🏠 Home":
+        context.user_data.pop("canva_edu_email_flow", None)
+        return False
+    if not _valid_canva_email(text):
+        await update.message.reply_text(
+            "⚠️ Email tidak sah. Sila masukkan email yang betul. Contoh: lucas@gmail.com",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("⬅️ Back to Variants", callback_data=f"product_{flow['product_id']}")
+            ]]),
+        )
+        return True
+    context.user_data.pop("canva_edu_email_flow", None)
+    context.user_data["selected_variant_id"] = flow["variant_id"]
+    await create_order(update, context, int(flow["product_id"]), 1,
+                       variant_label=flow["variant_label"],
+                       variant_price=float(flow["variant_price"]), canva_edu_email=text)
+    return True
+
+
 # ─── Create Order ─────────────────────────────────────────────────────────────
 
 def _register_checkout_customer(user) -> bool:
@@ -2319,7 +2406,7 @@ async def _offer_existing_unpaid_order(update, context, order=None) -> bool:
     return True
 
 
-async def create_order(update: Update, context: ContextTypes.DEFAULT_TYPE, product_id: int, qty: int, *, variant_label: str = None, variant_price: float = None, netflix_profile: dict | None = None):
+async def create_order(update: Update, context: ContextTypes.DEFAULT_TYPE, product_id: int, qty: int, *, variant_label: str = None, variant_price: float = None, netflix_profile: dict | None = None, canva_edu_email: str | None = None):
     _t_create = time.monotonic()
     user = update.effective_user
     chat_id = update.effective_chat.id
@@ -2442,6 +2529,20 @@ async def create_order(update: Update, context: ContextTypes.DEFAULT_TYPE, produ
             reply_markup=back_shop())
         return
 
+    # Canva is a variant-only product. Old direct-buy buttons must not bypass selection.
+    if str(product_id) == "2" and variant_price is None:
+        context.user_data.pop(lock_user, None)
+        await context.bot.send_message(chat_id, "⚠️ Sila pilih pakej Canva semula.", reply_markup=back_shop())
+        return
+
+    # Require the invitation email for the confirmed EDU variant, not Canva Pro.
+    is_canva_edu = (str(product_id) == "2" and variant_price is not None
+                    and _needs_canva_edu(product_id, context.user_data.get("selected_variant_id")))
+    if (is_canva_edu and not _valid_canva_email(canva_edu_email)) or (canva_edu_email is not None and not is_canva_edu):
+        context.user_data.pop(lock_user, None)
+        await context.bot.send_message(chat_id, "⚠️ Sila lengkapkan email Canva EDU sebelum checkout.", reply_markup=back_shop())
+        return
+
     # ── Shared unpaid-order prompt, including a pending Turnitin / AI Top Up. ──
     try:
         existing_unpaid = await _offer_existing_unpaid_order(update, context)
@@ -2471,6 +2572,7 @@ async def create_order(update: Update, context: ContextTypes.DEFAULT_TYPE, produ
                 "product_id": product_id, "product_name": product_name,
                 "quantity": qty, "amount": total, "status": "pending",
                 "variant_id": _variant_id,
+                **({"canva_edu_email": canva_edu_email} if is_canva_edu else {}),
             }),
             attempts=1,
         )
@@ -2479,7 +2581,7 @@ async def create_order(update: Update, context: ContextTypes.DEFAULT_TYPE, produ
             order_id = inserted_rows[0]["id"]
     except Exception as exc:
         context.user_data.pop(lock_user, None)
-        log.warning(f"Supabase create_order insert: {_safe_error(exc)}")
+        log.warning("Supabase create_order insert: %s", type(exc).__name__ if is_canva_edu else _safe_error(exc))
         await delete_flow_messages(context, context.bot, chat_id, user.id, ["error_message"])
         err_msg = await context.bot.send_message(chat_id, "⚠️ Ralat berlaku. Sila cuba lagi atau tekan 💬 Support dalam bot", reply_markup=back_shop())
         track_flow_message(context, err_msg, "error_message")
@@ -2487,6 +2589,17 @@ async def create_order(update: Update, context: ContextTypes.DEFAULT_TYPE, produ
 
     log.info(f"Order created: {order_id} by {user.id}")
     context.user_data[f"qty_{product_id}"] = 1
+
+    if is_canva_edu:
+        try:
+            await delete_flow_messages(context, context.bot, chat_id, user.id,
+                                       ["variant_select", "product_detail", "active_order", "error_message"])
+            await context.bot.send_message(chat_id, "✅ Email Canva EDU diterima! Sila teruskan pembayaran.")
+            await send_payment_page(context, chat_id, user.id,
+                                    {"id": order_id, "amount": total, "status": "pending"}, order_id)
+        finally:
+            context.user_data.pop(lock_user, None)
+        return
 
     if netflix_profile is not None:
         # The owner gets ONE combined private message, after order creation
@@ -3311,7 +3424,7 @@ async def _approve_order_core(context: ContextTypes.DEFAULT_TYPE, order_id: str)
                     log.info(f"[AUTO DELIVERY] delivery_mode={delivery_mode}")
                     log.info(f"[AUTO DELIVERY] product_id={order_data.get('product_id')}")
                     log.info(f"[AUTO DELIVERY] variant_id={variant_id}")
-                    if delivery_mode == "auto":
+                    if delivery_mode == "auto" and not _needs_canva_edu(order_data.get("product_id"), variant_id):
                         log.info(f"[AUTO DELIVERY] using column is_used")
                         if variant_id:
                             cred_rows = sb_admin_get(
@@ -3337,6 +3450,8 @@ async def _approve_order_core(context: ContextTypes.DEFAULT_TYPE, order_id: str)
         raise
 
     _delivery_mode = product.get("delivery_mode") or ("auto" if product.get("auto_delivery") else "manual")
+    if _needs_canva_edu(order.get("product_id"), order.get("variant_id")):
+        _delivery_mode = "manual"
     log.info(f"Order {order_id} approved by admin (delivery_mode={_delivery_mode})")
 
     # ── Testimonial channel post ───────────────────────────────────────────────
@@ -3572,6 +3687,9 @@ async def _approve_order_core(context: ContextTypes.DEFAULT_TYPE, order_id: str)
         )
     except Exception as exc:
         log.warning(f"Notify admin template: {_safe_error(exc)}")
+
+    # Final private owner message: just the invitation email for easy copying.
+    await _notify_canva_edu_owner(context, order, order_id)
 
     return {"order": order, "delivery_mode": _delivery_mode}
 
@@ -4720,6 +4838,7 @@ async def accept_ai_video_prompt(update: Update, context: ContextTypes.DEFAULT_T
 
 async def show_home(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("ai_video_flow", None)
+    context.user_data.pop("canva_edu_email_flow", None)
     context.user_data.pop("netflix_profile_flow", None)
     user = update.effective_user
     total_users = total_sold = 0
@@ -4982,6 +5101,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # A user who navigates away cannot accidentally send profile data to a
     # different checkout; only Netflix's own Back controls preserve this stage.
+    context.user_data.pop("canva_edu_email_flow", None)
     if not data.startswith("netflix_back:"):
         context.user_data.pop("netflix_profile_flow", None)
 
@@ -5150,6 +5270,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 # Store selected variant_id in user_data for any downstream use
                 context.user_data["selected_variant_id"] = vid
                 context.user_data["selected_variant_desc"] = (v.get("description") or "").strip()
+
+                if _needs_canva_edu(pid, vid):
+                    await _start_canva_edu_email(update, context, pid, v)
+                    return
 
                 if _needs_netflix_profile(pid, v_label):
                     await _start_netflix_profile(update, context, pid, v)
@@ -5362,6 +5486,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     log.info(f"[MESSAGE] received")
     if context.user_data.get("netflix_profile_flow"):
         log.info("[MESSAGE] text=[NETFLIX_PROFILE_INPUT_REDACTED]")
+    elif context.user_data.get("canva_edu_email_flow"):
+        log.info("[MESSAGE] text=[CANVA_EDU_EMAIL_REDACTED]")
     else:
         log.info(f"[MESSAGE] text={text!r}")
     log.info(f"[MESSAGE] user_id={user_id}")
@@ -5370,6 +5496,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # PIN input must be handled before numeric product selection and must
     # never be routed to generic AI/Support text handlers or payment callbacks.
     if await _handle_netflix_profile_text(update, context, text):
+        return
+    if await _handle_canva_edu_email_text(update, context, text):
         return
 
     # ── Gated AI Image prompt stage (disabled unless explicitly enabled) ──────
@@ -5712,6 +5840,23 @@ async def cmd_testchannel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"❌ Failed to post to channel:\n{_safe_error(exc)}")
 
 # ─── /adminorders ─────────────────────────────────────────────────────────────
+
+async def cmd_canvaemail(update, context):
+    if update.effective_user.id != ADMIN_ID or update.effective_chat.id != ADMIN_ID:
+        return
+    if len(context.args or []) != 1 or not re.fullmatch(r"ORD[0-9]+", context.args[0]):
+        await update.message.reply_text("Usage: /canvaemail ORDER_ID")
+        return
+    oid = context.args[0]
+    rows = await _run_supabase("canva_edu.email_lookup", lambda: sb_get(
+        "orders", f"select=product_id,variant_id,canva_edu_email,status&id=eq.{oid}&limit=1"))
+    order = rows[0] if rows else {}
+    if (order.get("status") == "completed" and _needs_canva_edu(order.get("product_id"), order.get("variant_id"))
+            and _valid_canva_email(order.get("canva_edu_email"))):
+        await update.message.reply_text(order["canva_edu_email"], parse_mode=None)
+    else:
+        await update.message.reply_text("Tiada email untuk order Canva EDU yang telah diluluskan.")
+
 
 async def cmd_adminorders(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != ADMIN_ID:
@@ -7281,6 +7426,7 @@ def build_app() -> Application:
         log.info("[HANDLERS] owner-only MiniMax trial registered")
     app.add_handler(CommandHandler("admin",       cmd_admin))
     app.add_handler(CommandHandler("adminorders", cmd_adminorders))
+    app.add_handler(CommandHandler("canvaemail", cmd_canvaemail))
     app.add_handler(CommandHandler("unsent",      cmd_unsent))
     app.add_handler(CommandHandler("stock",       cmd_stock))
     app.add_handler(CommandHandler("broadcast",   cmd_broadcast))
