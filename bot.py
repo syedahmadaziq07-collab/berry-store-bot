@@ -2220,6 +2220,29 @@ def _valid_canva_email(value):
                     for label in labels))
 
 
+async def _notify_canva_edu_owner(context, order, order_id):
+    if not _needs_canva_edu(order.get("product_id"), order.get("variant_id")):
+        return
+    email = order.get("canva_edu_email")
+    if not _valid_canva_email(email):
+        # Historical orders may predate email collection. Never fabricate an address.
+        try:
+            await context.bot.send_message(chat_id=ADMIN_ID,
+                text=f"⚠️ Canva EDU order {order_id}: email belum direkodkan. Hubungi customer melalui Support.")
+        except Exception:
+            pass
+        return
+    try:
+        await context.bot.send_message(chat_id=ADMIN_ID, text=email, parse_mode=None)
+    except Exception as exc:
+        log.warning("[CANVA_EDU] owner email delivery failed order=%s error=%s", order_id, type(exc).__name__)
+        try:
+            await context.bot.send_message(chat_id=ADMIN_ID,
+                text=f"⚠️ Canva EDU order {order_id}: email delivery failed. Retrieve using /canvaemail {order_id}.")
+        except Exception:
+            pass
+
+
 async def _start_canva_edu_email(update, context, pid, variant):
     if await _offer_existing_unpaid_order(update, context):
         return
@@ -2504,6 +2527,12 @@ async def create_order(update: Update, context: ContextTypes.DEFAULT_TYPE, produ
         await context.bot.send_message(chat_id,
             "⚠️ Lengkapkan nama profile dan PIN Netflix sebelum checkout.",
             reply_markup=back_shop())
+        return
+
+    # Canva is a variant-only product. Old direct-buy buttons must not bypass selection.
+    if str(product_id) == "2" and variant_price is None:
+        context.user_data.pop(lock_user, None)
+        await context.bot.send_message(chat_id, "⚠️ Sila pilih pakej Canva semula.", reply_markup=back_shop())
         return
 
     # Require the invitation email for the confirmed EDU variant, not Canva Pro.
@@ -3660,18 +3689,7 @@ async def _approve_order_core(context: ContextTypes.DEFAULT_TYPE, order_id: str)
         log.warning(f"Notify admin template: {_safe_error(exc)}")
 
     # Final private owner message: just the invitation email for easy copying.
-    if _needs_canva_edu(order.get("product_id"), order.get("variant_id")):
-        email = order.get("canva_edu_email")
-        if _valid_canva_email(email):
-            try:
-                await context.bot.send_message(chat_id=ADMIN_ID, text=email, parse_mode=None)
-            except Exception as exc:
-                log.warning("[CANVA_EDU] owner email delivery failed order=%s error=%s", order_id, type(exc).__name__)
-                try:
-                    await context.bot.send_message(chat_id=ADMIN_ID,
-                        text=f"⚠️ Canva EDU order {order_id}: email delivery failed. Retrieve using /canvaemail {order_id}.")
-                except Exception:
-                    pass
+    await _notify_canva_edu_owner(context, order, order_id)
 
     return {"order": order, "delivery_mode": _delivery_mode}
 
