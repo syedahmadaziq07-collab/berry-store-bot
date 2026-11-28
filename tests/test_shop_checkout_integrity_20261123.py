@@ -1,6 +1,7 @@
 """Regression tests for no-write Berry Store shop checkout integrity."""
 import ast
 import asyncio
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
@@ -122,6 +123,10 @@ class GenericCheckoutTests(TestCase):
             "track_flow_message": Mock(),
             "InlineKeyboardMarkup": Markup, "InlineKeyboardButton": Button,
         }
+        ns["re"] = re
+        function("_needs_canva_edu", ns)
+        function("_valid_canva_email", ns)
+        ns["send_payment_page"] = AsyncMock()
         fn = function("create_order", ns)
         data = {"shop_products": [{"id": product_id, "name": "Demo Product",
                                   "stock": stock, "price": 20}]}
@@ -153,10 +158,30 @@ class GenericCheckoutTests(TestCase):
 
     def test_variant_reuses_authoritative_price(self):
         fn, ctx, update, inserted, _ = self.harness(
-            product_id=2, variant_id=14, variant_product_id=2)
+            product_id=2, variant_id=13, variant_product_id=2)
         asyncio.run(fn(update, ctx, 2, 1, variant_label="Demo Variant", variant_price=10))
+        self.assertEqual(inserted[0]["variant_id"], 13)
+        self.assertEqual(inserted[0]["amount"], 11.5)
+        self.assertNotIn("canva_edu_email", inserted[0])
+
+    def test_canva_edu_email_is_required_and_stored_before_qr(self):
+        fn, ctx, update, inserted, _ = self.harness(
+            product_id=2, variant_id=14, variant_product_id=2)
+        asyncio.run(fn(update, ctx, 2, 1, variant_label="Education lifetime", variant_price=10))
+        self.assertFalse(inserted)
+        fn.__globals__["send_payment_page"].assert_not_awaited()
+        asyncio.run(fn(update, ctx, 2, 1, variant_label="Education lifetime", variant_price=10,
+                       canva_edu_email="lucas@gmail.com"))
         self.assertEqual(inserted[0]["variant_id"], 14)
         self.assertEqual(inserted[0]["amount"], 11.5)
+        self.assertEqual(inserted[0]["canva_edu_email"], "lucas@gmail.com")
+        fn.__globals__["send_payment_page"].assert_awaited_once()
+
+    def test_canva_edu_legacy_direct_buy_cannot_bypass_variant(self):
+        fn, ctx, update, inserted, _ = self.harness(product_id=2)
+        asyncio.run(fn(update, ctx, 2, 1))
+        self.assertFalse(inserted)
+        fn.__globals__["send_payment_page"].assert_not_awaited()
 
     def test_cached_product_is_rejected_if_missing_live(self):
         fn, ctx, update, inserted, _ = self.harness(live_rows=False)
