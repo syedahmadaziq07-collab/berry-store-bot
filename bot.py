@@ -3639,7 +3639,7 @@ async def _approve_order_core(context: ContextTypes.DEFAULT_TYPE, order_id: str)
                     f"{variant_info}"
                     f"Tiada credentials tersedia.\n"
                     f"Tambah: /addcred {product.get('id', '')}\n"
-                    f"Atau hantar manual: /send {order_id}"
+                    f"Atau hantar manual: {manual_send_command(order_id)}"
                 ),
             )
         except Exception as exc:
@@ -3668,7 +3668,7 @@ async def _approve_order_core(context: ContextTypes.DEFAULT_TYPE, order_id: str)
     try:
         await context.bot.send_message(
             chat_id=ADMIN_ID,
-            text=f"/send {order_id}",
+            text=manual_send_command(order_id),
         )
     except Exception as exc:
         log.warning(f"Notify admin send command: {_safe_error(exc)}")
@@ -5443,17 +5443,27 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 pending_send: dict[int, str] = {}        # {admin_user_id: order_id}
 pending_addcred: dict[int, dict] = {}   # {admin_user_id: {product_id, product_name}}
 
+def manual_send_command(order_id):
+    match = re.fullmatch(r"ORD([0-9]+)", str(order_id))
+    return f"/send{match[1]}" if match else f"/send {order_id}"
+
+
 async def send_account_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Admin uses /send ORDER_ID then types account details to forward to buyer."""
     if update.effective_user.id != ADMIN_ID:
         await update.message.reply_text("❌ Not allowed")
         return
 
-    if not context.args:
+    if context.matches:
+        match = context.matches[0]
+        if match[2] and match[2].lower() != context.bot.username.lower():
+            return
+        order_id = f"ORD{match[1]}"
+    elif context.args:
+        order_id = context.args[0]
+    else:
         await update.message.reply_text("Usage: /send ORDER_ID")
         return
-
-    order_id = context.args[0]
     try:
         rows = await _run_supabase(
             f"orders.send_fetch id={order_id}",
@@ -6244,7 +6254,7 @@ async def cmd_unsent(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"   📦 {o.get('product_name') or '-'}\n"
             f"   💰 RM {o.get('amount') or '-'}\n"
             f"   📌 {o.get('status') or '-'}\n"
-            f"   👉 /send {o['id']}\n"
+            f"   👉 {manual_send_command(o['id'])}\n"
         )
     lines.append("━━━━━━━━━━━━━━━━━━")
     lines.append(f"Total: {len(orders)} order")
@@ -7433,6 +7443,10 @@ def build_app() -> Application:
     app.add_handler(CommandHandler("testchannel", cmd_testchannel))
     app.add_handler(CommandHandler("shop",   show_shop))
     app.add_handler(CommandHandler("orders", my_orders))
+    app.add_handler(MessageHandler(
+        filters.COMMAND & filters.Regex(r"^/send([0-9]+)(?:@([A-Za-z0-9_]+))?\Z"),
+        send_account_command,
+    ))
     app.add_handler(CommandHandler("send",      send_account_command))
     app.add_handler(CommandHandler("addcred",   cmd_addcred))
     app.add_handler(CommandHandler("credstock", cmd_credstock))
