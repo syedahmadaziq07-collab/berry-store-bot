@@ -48,3 +48,10 @@ fal model prices, FX freshness, real wallet connectivity and current cap.
 No provider generation is submitted by the probe. The Studio shows only modes
 whose conservative cost fits the remaining budget; Top Up is blocked if no
 mode is available. Production readiness is not an end-to-end generation receipt.
+
+If Frankfurter cannot supply a fresh USD/MYR reference, the Studio can read the
+official ECB daily XML cross rate. An optional dated verified ECB snapshot
+(`BERRY_AI_FX_ECB_SNAPSHOT=YYYY-MM-DD,USD-per-EUR,MYR-per-EUR`) is used only
+if both live reference feeds fail and the published date remains within the
+existing four-day freshness limit. It is a planning reference, not a settlement
+quote; the configured FX buffer and cost floor still apply.
