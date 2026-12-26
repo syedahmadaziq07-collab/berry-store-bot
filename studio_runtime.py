@@ -59,17 +59,20 @@ class StudioOfferBuilder:
 
 
 class StudioController:
-    def __init__(self, worker, builder, *, owner_id, customer_mode=False):
+    def __init__(self, worker, builder, *, owner_id, customer_mode=False, owner_only=False):
         if type(owner_id) is not int or owner_id<=0 or not worker.budget_id or not worker.allow_external:
             raise JobError('Explicit owner identity and budget required')
         if type(customer_mode) is not bool or worker.budget_scope != ('customer' if customer_mode else 'test'):
             raise JobError('Studio mode and budget scope mismatch')
+        if type(owner_only) is not bool:
+            raise JobError('Invalid access mode')
         self.customer_mode=customer_mode
+        self.owner_only=owner_only or not customer_mode
         self.worker,self.builder,self.owner_id=worker,builder,owner_id
         self._lock=RLock()
 
     def authorize(self, user, private=True):
-        if type(user) is not int or user<=0 or private is not True or (not self.customer_mode and user!=self.owner_id):
+        if type(user) is not int or user<=0 or private is not True or (self.owner_only and user!=self.owner_id):
             raise JobError('AI Studio identity is not authorized')
 
     def remaining(self):

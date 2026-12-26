@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS berry_private.ai_studio_customer_budgets (
  enabled boolean NOT NULL DEFAULT false,
  PRIMARY KEY(tenant_id,budget_id)
 );
+-- Production owner pilots can be scoped to the exact Telegram account.
+ALTER TABLE berry_private.ai_studio_customer_budgets
+ ADD COLUMN IF NOT EXISTS allowed_user_id bigint CHECK(allowed_user_id IS NULL OR allowed_user_id>0);
 ALTER TABLE berry_private.ai_studio_customer_budgets ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON berry_private.ai_studio_customer_budgets FROM PUBLIC,anon,authenticated,service_role;
 GRANT SELECT ON berry_private.ai_studio_customer_budgets TO service_role;
@@ -95,6 +98,7 @@ BEGIN
            reserved_generations=reserved_generations+1
        WHERE tenant_id=p_tenant AND budget_id=(p_payload->>'budget_id')::uuid
         AND enabled AND expires_at>now()
+        AND (allowed_user_id IS NULL OR allowed_user_id=j.user_id)
         AND reserved_generations<max_generations
         AND reserved_cost_cents+(j.quote->>'all_in_cost_cents')::bigint<=max_cost_cents;
      ELSIF coalesce(p_payload->>'budget_scope','test')='test' THEN
