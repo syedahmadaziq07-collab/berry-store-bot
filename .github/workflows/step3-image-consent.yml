@@ -7,6 +7,10 @@ on:
       - 'telegram_image_delivery.py'
       - 'tests/test_telegram_image_flow.py'
       - 'tests/test_telegram_image_delivery.py'
+      - 'tests/test_step3_image_consent_postgres.py'
+      - 'tests/test_admin_catalog_postgres.py'
+      - 'docs/sql/berry_image_consent.sql'
+      - 'docs/sql/berry_admin_*mutation.sql'
       - '.github/workflows/step3-image-consent.yml'
   pull_request:
     paths:
@@ -14,6 +18,10 @@ on:
       - 'telegram_image_delivery.py'
       - 'tests/test_telegram_image_flow.py'
       - 'tests/test_telegram_image_delivery.py'
+      - 'tests/test_step3_image_consent_postgres.py'
+      - 'tests/test_admin_catalog_postgres.py'
+      - 'docs/sql/berry_image_consent.sql'
+      - 'docs/sql/berry_admin_*mutation.sql'
       - '.github/workflows/step3-image-consent.yml'
   workflow_dispatch:
 jobs:
@@ -56,3 +64,7 @@ jobs:
         env:
           BERRY_STEP3_LOCAL_POSTGRES: '1'
         run: python -m unittest discover -s tests -p test_step3_image_consent_postgres.py -v
+      - name: Run isolated PostgreSQL admin catalog fixtures
+        env:
+          BERRY_STEP3_LOCAL_POSTGRES: '1'
+        run: python -m unittest discover -s tests -p test_admin_catalog_postgres.py -v
