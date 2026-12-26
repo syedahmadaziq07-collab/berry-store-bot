@@ -5,6 +5,10 @@
 
 BEGIN;
 
+CREATE SCHEMA IF NOT EXISTS berry_private;
+REVOKE ALL ON SCHEMA berry_private FROM PUBLIC,anon,authenticated;
+GRANT USAGE ON SCHEMA berry_private TO service_role;
+
 CREATE TABLE berry_private.ai_image_tickets (
  tenant_id uuid NOT NULL REFERENCES public.tenants(id), ticket_id uuid NOT NULL,
  user_id bigint NOT NULL CHECK(user_id>0), payload jsonb NOT NULL,

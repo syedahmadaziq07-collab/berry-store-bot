@@ -25,19 +25,29 @@ DECLARE
   v_product public.products%ROWTYPE;
   v_result jsonb;
 BEGIN
-  IF current_user NOT IN ('service_role', 'postgres') THEN
+  IF current_user NOT IN ('service_role', 'postgres') OR
+     coalesce(current_setting('request.jwt.claims',true),'{}')::jsonb->>'role' IS DISTINCT FROM 'service_role' THEN
     RAISE EXCEPTION 'server role required' USING ERRCODE = '42501';
   END IF;
   IF p_tenant IS NULL OR p_key IS NULL OR p_actor IS DISTINCT FROM 'admin'
      OR jsonb_typeof(p_payload) IS DISTINCT FROM 'object' THEN
     RAISE EXCEPTION 'invalid mutation identity or payload';
   END IF;
-  IF p_operation NOT IN ('product_create','product_update','product_archive','product_stock') THEN
+  IF p_operation IS NULL OR p_operation NOT IN ('product_create','product_update','product_archive','product_stock') THEN
     RAISE EXCEPTION 'operation not allowlisted';
   END IF;
   IF EXISTS (SELECT 1 FROM jsonb_object_keys(p_payload) AS k(key)
-             WHERE key NOT IN ('name','description','price','stock','duration','is_active','auto_delivery')) THEN
+             WHERE key NOT IN ('name','description','price','stock','duration','account_type','delivery_note','status','is_active','auto_delivery')) THEN
     RAISE EXCEPTION 'payload fields not allowlisted';
+  END IF;
+  IF p_payload ? 'status' AND (p_payload->>'status' IS NULL OR p_payload->>'status' NOT IN ('active','inactive','archived')) THEN
+    RAISE EXCEPTION 'invalid product status';
+  END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_each(p_payload) AS f(key,value) WHERE key IN ('description','duration','account_type','delivery_note') AND (jsonb_typeof(value)<>'string' OR char_length(value#>>'{}')>10000)) THEN
+    RAISE EXCEPTION 'invalid product text';
+  END IF;
+  IF EXISTS (SELECT 1 FROM jsonb_each(p_payload) AS f(key,value) WHERE key IN ('is_active','auto_delivery') AND jsonb_typeof(value)<>'boolean') THEN
+    RAISE EXCEPTION 'invalid product flag';
   END IF;
   IF p_operation <> 'product_create' AND (p_id IS NULL OR p_id !~ '^[1-9][0-9]{0,9}$') THEN
     RAISE EXCEPTION 'invalid product id';
@@ -71,11 +81,12 @@ BEGIN
     RAISE EXCEPTION 'stock is required';
   END IF;
   IF p_operation = 'product_create' THEN
-    INSERT INTO public.products(tenant_id,name,description,price,stock,duration,is_active,auto_delivery,status)
+    INSERT INTO public.products(tenant_id,name,description,price,stock,duration,account_type,delivery_note,is_active,auto_delivery,status)
     VALUES(p_tenant,trim(p_payload->>'name'),coalesce(p_payload->>'description',''),
       (p_payload->>'price')::numeric,coalesce((p_payload->>'stock')::integer,0),
-      coalesce(p_payload->>'duration',''),coalesce((p_payload->>'is_active')::boolean,true),
-      coalesce((p_payload->>'auto_delivery')::boolean,false),'active') RETURNING * INTO v_product;
+      coalesce(p_payload->>'duration',''),p_payload->>'account_type',p_payload->>'delivery_note',
+      CASE WHEN p_payload->>'status' IN ('inactive','archived') THEN false ELSE coalesce((p_payload->>'is_active')::boolean,true) END,
+      coalesce((p_payload->>'auto_delivery')::boolean,false),coalesce(p_payload->>'status','active')) RETURNING * INTO v_product;
   ELSE
     SELECT * INTO v_product FROM public.products
       WHERE tenant_id=p_tenant AND id=p_id::integer FOR UPDATE;
@@ -90,7 +101,10 @@ BEGIN
       UPDATE public.products SET name=trim(p_payload->>'name'),
         description=coalesce(p_payload->>'description',description),price=(p_payload->>'price')::numeric,
         stock=coalesce((p_payload->>'stock')::integer,stock),duration=coalesce(p_payload->>'duration',duration),
-        is_active=coalesce((p_payload->>'is_active')::boolean,is_active),
+        account_type=coalesce(p_payload->>'account_type',account_type),
+        delivery_note=coalesce(p_payload->>'delivery_note',delivery_note),
+        status=coalesce(p_payload->>'status',status),
+        is_active=CASE WHEN coalesce(p_payload->>'status',status) IN ('inactive','archived') THEN false ELSE coalesce((p_payload->>'is_active')::boolean,is_active) END,
         auto_delivery=coalesce((p_payload->>'auto_delivery')::boolean,auto_delivery)
         WHERE tenant_id=p_tenant AND id=p_id::integer RETURNING * INTO v_product;
     END IF;
