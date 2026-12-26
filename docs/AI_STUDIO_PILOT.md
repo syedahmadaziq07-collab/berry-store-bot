@@ -41,3 +41,10 @@ must confirm the actual quote. No synthetic credit is added to production.
 The normal customer's main menu does not expose Studio and direct callbacks
 are denied by runtime and budget authorization. After the pilot succeeds,
 switch to the separately approved customer budget and set owner-only false.
+
+
+Customer launch performs an authenticated, read-only runtime check of both exact
+fal model prices, FX freshness, real wallet connectivity and current cap.
+No provider generation is submitted by the probe. The Studio shows only modes
+whose conservative cost fits the remaining budget; Top Up is blocked if no
+mode is available. Production readiness is not an end-to-end generation receipt.

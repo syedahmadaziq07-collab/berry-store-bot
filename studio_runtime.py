@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING
 from threading import RLock
-from time import time
+from time import time, monotonic
 from uuid import UUID
 
 from ai_pricing_engine import effective_fx, validate_operational_costs, price_product
@@ -70,6 +70,8 @@ class StudioController:
         self.owner_only=owner_only or not customer_mode
         self.worker,self.builder,self.owner_id=worker,builder,owner_id
         self._lock=RLock()
+        self._probe_at=0.0
+        self._probe_costs=None
 
     def authorize(self, user, private=True):
         if type(user) is not int or user<=0 or private is not True or (self.owner_only and user!=self.owner_id):
@@ -77,6 +79,27 @@ class StudioController:
 
     def remaining(self):
         return self.worker.store.customer_budget_remaining(self.worker.budget_id) if self.customer_mode else None
+
+    def available_modes(self, force=False):
+        """Read-only runtime readiness: exact prices, FX, wallet and current cap.
+        No quote ticket, wallet debit, provider POST or Telegram send.
+        """
+        if not self.customer_mode:
+            return ('image','video')
+        with self._lock:
+            now=monotonic()
+            if force or self._probe_costs is None or now-self._probe_at>60:
+                self._probe_costs=None  # invalidate old success before a fresh network probe
+                costs={}
+                # 1024x1024 has the maximum billable pixels of the reviewed
+                # FLUX ratios; video duration/resolution do not vary by ratio.
+                for kind,ratio in (('image','1:1'),('video','16:9')):
+                    costs[kind]=self.builder(kind,'Read-only configuration check',ratio)[0]['all_in_cost_cents']
+                self.worker.store.balance(self.owner_id)
+                self._probe_costs=costs
+                self._probe_at=now
+            remaining=self.remaining()
+            return tuple(kind for kind,cost in self._probe_costs.items() if 0<cost<=remaining)
 
     def prepare(self,user,update_id,kind,prompt,ratio):
         self.authorize(user)

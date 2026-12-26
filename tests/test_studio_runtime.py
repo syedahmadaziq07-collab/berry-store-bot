@@ -60,6 +60,18 @@ class StudioTests(unittest.TestCase):
         with self.assertRaises(JobError):flow.prepare(USER+1,9,'image','hello','1:1')
         self.provider.submit.assert_not_called()
         self.assertEqual(self.store.debits,0)
+    def test_customer_readiness_is_read_only_and_capacity_aware(self):
+        self.worker.budget_scope='customer'
+        self.store.customer_budget_remaining=lambda _:2000
+        flow=StudioController(self.worker,self.builder,owner_id=USER,customer_mode=True)
+        self.assertEqual(flow.available_modes(),('image','video'))
+        self.store.customer_budget_remaining=lambda _:0
+        self.assertEqual(flow.available_modes(),())
+        self.provider.submit.assert_not_called()
+        self.assertEqual(self.store.debits,0)
+        self.pricing.exact_price.side_effect=RuntimeError('pricing failed')
+        with self.assertRaises(RuntimeError): flow.available_modes(force=True)
+        self.assertEqual(self.store.debits,0)
     def test_production_owner_only(self):
         self.worker.budget_scope='customer'
         self.store.customer_budget_remaining=lambda _:1000
