@@ -159,7 +159,7 @@ async def readiness(context):
     flow=context.application.bot_data.get('berry_studio_pilot')
     if not flow or not flow.customer_mode:return
     try:
-        modes=await asyncio.to_thread(flow.available_modes,True)
-        log.info('[AI_STUDIO] runtime readiness verified; available_modes=%s',','.join(modes) or 'none')
+        modes,costs=await asyncio.to_thread(flow.readiness_evidence)
+        log.info('[AI_STUDIO] runtime readiness verified; maximum verified cost MYR cents: image=%s video=%s; available_modes=%s',costs.get('image'),costs.get('video'),','.join(modes) or 'none')
     except Exception as exc:
         log.warning('[AI_STUDIO] runtime readiness failed: %s',type(exc).__name__)

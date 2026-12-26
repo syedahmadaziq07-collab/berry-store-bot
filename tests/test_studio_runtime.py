@@ -67,6 +67,10 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(flow.available_modes(),('image','video'))
         self.store.customer_budget_remaining=lambda _:0
         self.assertEqual(flow.available_modes(),())
+        modes,costs=flow.readiness_evidence()
+        self.assertEqual(modes,())
+        self.assertEqual(set(costs),{'image','video'})
+        self.assertTrue(all(isinstance(c,int) and 0<c<2000 for c in costs.values()))
         self.provider.submit.assert_not_called()
         self.assertEqual(self.store.debits,0)
         self.pricing.exact_price.side_effect=RuntimeError('pricing failed')

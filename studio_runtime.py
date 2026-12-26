@@ -101,6 +101,10 @@ class StudioController:
             remaining=self.remaining()
             return tuple(kind for kind,cost in self._probe_costs.items() if 0<cost<=remaining)
 
+    def readiness_evidence(self):
+        with self._lock:
+            modes=self.available_modes(force=True)
+            return modes,dict(self._probe_costs or {})
     def prepare(self,user,update_id,kind,prompt,ratio):
         self.authorize(user)
         with self._lock:
