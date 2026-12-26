@@ -18,6 +18,7 @@ PRODUCTION_URL='https://gtqthdxltczovkiuoyyr.supabase.co'
 def install(app,env,owner,bot_token):
     pilot=env('BERRY_STUDIO_PILOT_ENABLED')=='true'
     customers=env('BERRY_STUDIO_CUSTOMERS_ENABLED')=='true'
+    production_owner_only=env('BERRY_STUDIO_PRODUCTION_OWNER_ONLY')=='true'
     if not pilot and not customers: return None
     if pilot and customers: raise JobError('Studio modes are mutually exclusive')
     if customers:
@@ -40,7 +41,7 @@ def install(app,env,owner,bot_token):
     builder=StudioOfferBuilder(VerifiedFalPricing(env('FAL_KEY')),fx.get_rate,ops)
     delivery=MediaDelivery(TelegramImageDelivery(bot_token),TelegramVideoDelivery(bot_token))
     worker=MyrVideoWorker(MyrVideoJobStore(url,key,tenant),FalProvider(env('FAL_KEY')),delivery,budget_id=budget,allow_external=True,budget_scope="customer" if customers else "test")
-    flow=StudioController(worker,builder,owner_id=owner,customer_mode=customers)
+    flow=StudioController(worker,builder,owner_id=owner,customer_mode=customers,owner_only=production_owner_only)
     app.bot_data['berry_studio_pilot']=flow
     app.job_queue.run_repeating(recovery,interval=15,first=5,name='berry_studio_pilot_recovery')
     return flow
@@ -77,7 +78,7 @@ async def menu(update,context):
     if flow.customer_mode:
         try: ready=await asyncio.to_thread(flow.remaining)>0
         except Exception: ready=False
-        heading='🍓 BERRY AI STUDIO'
+        heading='🍓 BERRY AI STUDIO — UJIAN PEMILIK PRODUCTION' if flow.owner_only else '🍓 BERRY AI STUDIO'
         if ready:
             rows.append([('💳 Top Up Berry Credits','ai_studio:topup'),('💰 Wallet / History','ai_studio:wallet')])
             intro='Baki: '+label+' Berry Credits\nPilih Image atau Video. Harga ditunjukkan sebelum anda sahkan.'

@@ -30,3 +30,14 @@ Production is missing lifecycle tables and RPCs. The additive release order, aft
 5. Verify real customer private-chat flow, receipt approval, accurate debit, one provider submission, delivery and refund. Disabling the budget prevents new submissions without erasing queued jobs. Retain recovery until queued and succeeded jobs finish. Do not restart or refund unknown external states automatically.
 
 Staging customer SQL test `verify_ai_studio_customer_rollback.sql` passed under actual PostgreSQL `service_role`: separate image/video identities, single active job per user, budget exhaustion, refund, idempotent submit, and privilege boundary. The tests are synthetic and rolled back. Runtime unit tests cover customer identity, price, recovery and delivery. Real Telegram delivery from Render, runtime API keys/FX calls, and live QR payment still require an authorized owner pilot and production rollout; no production migration or deploy is implied by this change.
+
+## Optional direct production owner pilot
+If the store owner explicitly chooses production instead of staging, deploy with
+`BERRY_STUDIO_PILOT_ENABLED=false`, `BERRY_STUDIO_CUSTOMERS_ENABLED=true`,
+`BERRY_STUDIO_PRODUCTION_OWNER_ONLY=true`, and a **separate, owner-bound**
+customer-budget row (set `allowed_user_id` to the confirmed owner Telegram ID).
+This uses the real wallet and approved production provider credential; owner
+must confirm the actual quote. No synthetic credit is added to production.
+The normal customer's main menu does not expose Studio and direct callbacks
+are denied by runtime and budget authorization. After the pilot succeeds,
+switch to the separately approved customer budget and set owner-only false.

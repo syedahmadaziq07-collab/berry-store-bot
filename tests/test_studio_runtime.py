@@ -60,6 +60,15 @@ class StudioTests(unittest.TestCase):
         with self.assertRaises(JobError):flow.prepare(USER+1,9,'image','hello','1:1')
         self.provider.submit.assert_not_called()
         self.assertEqual(self.store.debits,0)
+    def test_production_owner_only(self):
+        self.worker.budget_scope='customer'
+        self.store.customer_budget_remaining=lambda _:1000
+        flow=StudioController(self.worker,self.builder,owner_id=USER,customer_mode=True,owner_only=True)
+        self.assertTrue(flow.customer_mode)
+        self.assertTrue(flow.owner_only)
+        with self.assertRaises(JobError): flow.prepare(USER+1,10,'image','hello','1:1')
+        self.assertEqual(flow.prepare(USER,11,'image','hello','1:1')['state'],'pending')
+        self.provider.submit.assert_not_called()
     def test_mode_scope_mismatch_denied(self):
         with self.assertRaises(JobError):StudioController(self.worker,self.builder,owner_id=USER,customer_mode=True)
     def test_dispatch_media(self):
