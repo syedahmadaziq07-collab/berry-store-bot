@@ -216,14 +216,18 @@ class ImageFlowInstallerTests(unittest.TestCase):
         body = BOT[start:end]
         self.assertIn("allow_external = False", body)
         self.assertIn("budget_id = None", body)
-        self.assertIn('JobError("image job reservation not yet enabled")', body)
+        adapter = Path("ai_image_consent_store.py").read_text(encoding="utf-8")
+        self.assertIn('JobError("image job reservation not yet enabled")', adapter)
+        self.assertIn("ImageConsentStore(", body)
 
     def test_installer_rejects_ticket_owner_mismatch_and_replay(self):
         start = BOT.index("def _install_image_flow")
         end = BOT.index("def _ai_image_prompt", start)
         body = BOT[start:end]
-        self.assertIn("ticket owner mismatch", body)
-        self.assertIn("ticket replay conflict", body)
+        adapter = Path("ai_image_consent_store.py").read_text(encoding="utf-8")
+        self.assertIn('data["user_id"] != user_id', adapter)
+        self.assertIn("actual != expected", adapter)
+        self.assertNotIn("self._tickets", body)
 
     def test_installer_uses_reviewed_catalog_json_env(self):
         start = BOT.index("def _install_image_flow")
@@ -252,7 +256,7 @@ class ImageFlowInstallerTests(unittest.TestCase):
         start = BOT.index("async def _ai_image_prompt_text")
         end = BOT.index("async def _ai_image_confirm", start)
         body = BOT[start:end]
-        self.assertIn("flow.prepare(user.id, update.update_id, prompt)", body)
+        self.assertIn("await asyncio.to_thread(flow.prepare, user.id, update.update_id, prompt)", body)
         self.assertIn("return False", body)
 
 

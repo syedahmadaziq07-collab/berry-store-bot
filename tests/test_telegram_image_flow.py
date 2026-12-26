@@ -91,6 +91,8 @@ class ImageFlowTests(unittest.TestCase):
         self.assertEqual(t['state'], 'pending')
         self.assertEqual(t['payload']['quote']['tool_key'], 'image')
         self.assertEqual(t['payload']['arguments']['num_images'], 1)
+        self.assertEqual(t['payload']['arguments']['image_size'], {'width': 1024, 'height': 1024})
+        self.assertNotIn('aspect_ratio', t['payload']['arguments'])
         self.assertEqual(store.confirms, 0)
 
     def test_prepare_replay_same_payload_is_idempotent(self):

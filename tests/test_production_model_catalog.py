@@ -12,7 +12,7 @@ MODEL = "fal-ai/flux/schnell"
 CATALOG = [dict(endpoint_id=MODEL, label="Berry Image FLUX", tool_key="image")]
 
 
-def pricing_with(price=0.03, unit="image"):
+def pricing_with(price=0.03, unit="megapixels"):
     doc = {"prices": [{"endpoint_id": MODEL, "unit_price": price,
                        "unit": unit, "currency": "USD"}]}
     return VerifiedFalPricing(
@@ -28,15 +28,24 @@ class CatalogTests(unittest.TestCase):
             aspect="1:1", count=2, fx_rate=4.0, clock=lambda: 1000.0)
         self.assertIsInstance(offer, VerifiedImageOffer)
         q = offer.quote.payload()
-        # cost: 0.03*2*4.0=RM0.24 -> 24 cents; credits aligned 25; debit 2 cents
+        # Conservative billing: ceil(1.048576 MP) * 2 = 4 MP, 0.03*4*4=RM0.48.
         # -> but margin floor forces >= RM1 over cost; check invariants:
-        self.assertEqual(q["all_in_cost_cents"], 24)
+        self.assertEqual(q["all_in_cost_cents"], 48)
         self.assertEqual(q["credits"] % 25, 0)
         self.assertGreaterEqual(
             Decimal_h(q["debit_cents"]) - Decimal_h(q["all_in_cost_cents"]),
             Decimal_h(100))
         self.assertEqual(offer.verified_until, 1300)
         self.assertEqual(offer.arguments["num_images"], 2)
+        self.assertEqual(offer.arguments["image_size"], {"width": 1024, "height": 1024})
+        self.assertNotIn("aspect_ratio", offer.arguments)
+        self.assertTrue(offer.arguments["enable_safety_checker"])
+
+    def test_unexpected_billing_unit_fails_closed(self):
+        cat = ProductionModelCatalog(CATALOG)
+        with self.assertRaises(PricingUnavailable):
+            cat.build_image_offer(pricing_with(unit="image"), endpoint_id=MODEL,
+                                  prompt="p", fx_rate=4.0)
 
     def test_cost_snapshot_verified(self):
         cat = ProductionModelCatalog(CATALOG)

@@ -40,13 +40,14 @@ class FXRate:
 def effective_fx(rate: FXRate, now: int) -> Decimal:
     if not isinstance(rate, FXRate):
         raise PricingUnavailable("FX rate object required")
-    if rate.myr_per_usd <= 0:
+    if not isinstance(rate.myr_per_usd, Decimal) or not rate.myr_per_usd.is_finite() or rate.myr_per_usd <= 0:
         raise PricingUnavailable("Invalid FX rate")
     if rate.timestamp > now:
         raise PricingUnavailable("FX timestamp in the future")
     if now - rate.timestamp > MAX_FX_AGE_SECONDS:
         raise PricingUnavailable("FX rate expired")
-    if not (Decimal("0") <= rate.buffer_fraction < FEE_FRACTION_MAX):
+    if (not isinstance(rate.buffer_fraction, Decimal) or not rate.buffer_fraction.is_finite()
+            or not (Decimal("0") <= rate.buffer_fraction < FEE_FRACTION_MAX)):
         raise PricingUnavailable("Invalid FX buffer")
     if not rate.source or len(rate.source) > 128:
         raise PricingUnavailable("FX source required for audit")
@@ -63,10 +64,10 @@ def validate_operational_costs(costs: OperationalCosts) -> Decimal:
     if not isinstance(costs, OperationalCosts):
         raise PricingUnavailable("Operational costs required")
     fee = costs.payment_gateway_fee_fraction
-    if not isinstance(fee, Decimal) or not (Decimal("0") <= fee <= FEE_FRACTION_MAX):
+    if not isinstance(fee, Decimal) or not fee.is_finite() or not (Decimal("0") <= fee <= FEE_FRACTION_MAX):
         raise PricingUnavailable("Invalid payment gateway fee fraction")
     fixed = costs.fixed_operational_myr
-    if not isinstance(fixed, Decimal) or fixed < 0:
+    if not isinstance(fixed, Decimal) or not fixed.is_finite() or fixed < 0:
         raise PricingUnavailable("Invalid fixed operational cost")
     return fee
 
@@ -93,21 +94,22 @@ def price_product(product, pricing: VerifiedFalPricing, *, fx_rate: FXRate,
         raise PricingUnavailable("Planning seconds below product duration")
     provider_cost = rate * Decimal(seconds) * fx
     total_cost = provider_cost + operational.fixed_operational_myr
-    # selling = (total_cost + MIN_PROFIT) / (1 - fee), ceil to RM0.02
-    selling_myr = ((total_cost + MIN_PROFIT_MYR)
-                   / (Decimal("1") - fee_fraction))
-    selling_cents = (selling_myr * 100).to_integral_value(rounding=ROUND_CEILING)
-    selling_cents = int((Decimal(selling_cents) / 2)
+    # Round provider/operational cost and estimated gateway fee UP independently.
+    # Ensure the recorded *estimated net* margin, not just the pre-fee margin,
+    # remains at least RM1 (actual settlement still requires reconciliation).
+    cost_cents = int((total_cost * 100).to_integral_value(rounding=ROUND_CEILING))
+    target_cents = cost_cents + int(MIN_PROFIT_MYR * 100)
+    selling_cents = int(((Decimal(target_cents) / (1 - fee_fraction)) / 2)
                         .to_integral_value(rounding=ROUND_CEILING) * 2)
-    credits = int((Decimal(selling_cents) / 100 * CREDITS_PER_MYR)
-                  .to_integral_value(rounding=ROUND_CEILING))
-    credits = ((credits + 24) // 25) * 25
-    debit_cents = int((Decimal(credits) * 100 / CREDITS_PER_MYR)
-                      .to_integral_value(rounding=ROUND_CEILING))
-    margin_cents = debit_cents - int((total_cost * 100)
-                                     .to_integral_value(rounding=ROUND_CEILING))
+    fee_cents = int((Decimal(selling_cents) * fee_fraction)
+                    .to_integral_value(rounding=ROUND_CEILING))
+    margin_cents = selling_cents - cost_cents - fee_cents
     if margin_cents < int(MIN_PROFIT_MYR * 100):
-        raise PricingUnavailable("Margin below RM1 minimum")
+        raise PricingUnavailable("Estimated net margin below RM1 minimum")
+    if selling_cents > 999999999999:
+        raise PricingUnavailable("Selling price exceeds wallet limit")
+    debit_cents = selling_cents
+    credits = selling_cents * 25 // 2
     return {
         "product_id": product.product_id,
         "product_key": product.product_key,
@@ -119,8 +121,8 @@ def price_product(product, pricing: VerifiedFalPricing, *, fx_rate: FXRate,
         "fx_effective": str(fx),
         "fx_source": fx_rate.source,
         "fx_timestamp": fx_rate.timestamp,
-        "total_cost_cents": int((total_cost * 100)
-                                .to_integral_value(rounding=ROUND_CEILING)),
+        "total_cost_cents": cost_cents,
+        "estimated_payment_fee_cents": fee_cents,
         "selling_cents": selling_cents,
         "credits": credits,
         "debit_cents": debit_cents,

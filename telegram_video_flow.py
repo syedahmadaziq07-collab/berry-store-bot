@@ -72,10 +72,10 @@ class TelegramVideoFlow:
     def confirm(self, user_id, ticket_id):
         self.authorize(user_id)
         ticket_id=str(UUID(ticket_id))
+        if not self.worker.allow_external or not self.worker.budget_id:
+            raise JobError('Generation belum diaktifkan; tiada debit dibuat')
         ticket=self.worker.store.checkout(user_id,ticket_id,'get')
         if ticket['state']=='pending':
-            if not self.worker.allow_external or not self.worker.budget_id:
-                raise JobError('Generation belum diaktifkan; tiada debit dibuat')
             self._refresh_exact_cost(user_id,ticket['payload'])
         result=self.worker.store.checkout(user_id,ticket_id,'confirm')
         job=result.get('job')

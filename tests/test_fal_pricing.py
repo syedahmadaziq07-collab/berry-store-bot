@@ -123,6 +123,13 @@ class VerifiedPricingTests(unittest.TestCase):
         self.assertGreaterEqual(Decimal(q["debit_cents"]) / 100 - Decimal(q["all_in_cost_cents"]) / 100,
                                 Decimal("1.00"))
 
+    def test_extra_cost_is_rounded_and_included_in_frozen_cost(self):
+        c = client_with(lambda r: httpx.Response(200, json=doc()))
+        p = VerifiedFalPricing("k", client=c)
+        q = p.verified_quote_credits(MODEL, units=10, fx_rate=4.7, extra_cost_myr="0.021")
+        self.assertEqual(q["all_in_cost_cents"], 121)
+        self.assertGreaterEqual(q["debit_cents"] - q["all_in_cost_cents"], 100)
+
     def test_verified_quote_requires_verified_costs(self):
         c = client_with(lambda r: httpx.Response(200, json=doc()))
         p = VerifiedFalPricing("k", client=c)
