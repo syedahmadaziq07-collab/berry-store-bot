@@ -3,6 +3,21 @@
 -- IMPORTANT: Production already has historical duplicate active Browse Shop
 -- orders. Do NOT create a global unique active-order index.
 -- Restrict the unique protection to new BT top-up orders.
+BEGIN;
+CREATE SCHEMA IF NOT EXISTS berry_private;
+REVOKE ALL ON SCHEMA berry_private FROM PUBLIC,anon,authenticated;
+GRANT USAGE ON SCHEMA berry_private TO service_role;
+-- Stop before index creation on duplicate *top-up* orders. Do not guess
+-- which receipt is valid, cancel an existing order, or credit a wallet.
+DO $$
+BEGIN
+ IF EXISTS (SELECT 1 FROM public.orders
+     WHERE id ~ '^BT[0-9A-F]{24}$'
+       AND status IN ('pending','waiting','waiting_approval')
+     GROUP BY tenant_id,user_id HAVING count(*) > 1) THEN
+   RAISE EXCEPTION 'duplicate active top-up orders require owner reconciliation';
+ END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS berry_topup_one_active_user
  ON public.orders(tenant_id,user_id)
  WHERE id ~ '^BT[0-9A-F]{24}$'
@@ -94,3 +109,5 @@ REVOKE ALL ON FUNCTION public.berry_create_topup_order(
  uuid,bigint,text,uuid,text,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.berry_create_topup_order(
  uuid,bigint,text,uuid,text,text) TO service_role;
+
+COMMIT;

@@ -550,6 +550,13 @@ def create_app(config=None, store=None, mapping_store=None):
             rows = [dict(r, actor="admin") for r in conn.execute("SELECT * FROM audit ORDER BY id DESC LIMIT 200")]
         return jsonify(rows)
 
+    @app.get(PREFIX + "/system/release-readiness")
+    def release_readiness():
+        from release_readiness import audit_schema
+        return jsonify(audit_schema(app.config["SUPABASE_URL"],
+                                    app.config["SUPABASE_SERVICE_KEY"],
+                                    app.config["TENANT_ID"]))
+
     @app.get(PREFIX + "/system/health")
     def health():
         database_status = "not_configured"
