@@ -1442,13 +1442,15 @@ from telegram.ext import (
 
 # ─── UI Helpers ───────────────────────────────────────────────────────────────
 
+_STUDIO_CUSTOMER_READY = False
+
 def main_kb(user_id: int | None = None):
     # Preview AI Video only to this tenant's admin until generation/payment are ready.
-    if ADMIN_ID and user_id == ADMIN_ID:
+    if _STUDIO_CUSTOMER_READY or (ADMIN_ID and user_id == ADMIN_ID):
         return InlineKeyboardMarkup([
             [InlineKeyboardButton("🛍 Browse Shop", callback_data="shop"),
              InlineKeyboardButton("‼️ Turnitin", callback_data="turnitin")],
-            [InlineKeyboardButton("🎬 AI Video", callback_data="ai_video"),
+            [InlineKeyboardButton("🍓 AI Studio", callback_data="ai_video"),
              InlineKeyboardButton("📦 My Orders", callback_data="myorders")],
             [InlineKeyboardButton("💬 Support", callback_data="support")],
         ])
@@ -4284,7 +4286,9 @@ async def show_ai_studio_section(
     update: Update, context: ContextTypes.DEFAULT_TYPE, section: str,
 ):
     """Keep unfinished services informative, without pretending to charge or run AI."""
-    if not _ai_video_is_admin(update):
+    from studio_telegram import available as studio_available
+    studio = studio_available(update, context)
+    if not _ai_video_is_admin(update) and not (studio and studio.customer_mode and section in ("topup", "wallet", "transactions")):
         return
     context.user_data.pop("ai_video_flow", None)
     back = [InlineKeyboardButton("⬅️ Back to AI Studio", callback_data="ai_video")]
@@ -4327,8 +4331,8 @@ async def show_ai_studio_section(
         # Keep the Supabase ledger in MYR; show only Berry Credits in Telegram.
         balance_label = _berry_credits_label(balance) if balance is not None else "Belum tersedia"
         status = (
-            "✅ Baki dipaparkan dari Supabase.\n"
-            "Top Up dan pembayaran masih belum aktif."
+            "✅ Baki dipaparkan dari Supabase.\n" +
+            ("Top Up tersedia melalui QR dan semakan admin." if _topup_enabled() else "Top Up belum aktif.")
             if balance is not None
             else "⚠️ Wallet belum tersedia. Pasang SQL dan set service key di Render."
         )
@@ -4463,6 +4467,10 @@ BERRY_TOPUP_PLANS = {
 
 async def show_ai_topup_plan(update: Update, context: ContextTypes.DEFAULT_TYPE, plan_key: str):
     """Preview plan with a button; checkout disabled until wallet crediting is safe."""
+    from studio_telegram import available as studio_available
+    studio = studio_available(update, context)
+    if not _ai_video_is_admin(update) and not (studio and studio.customer_mode):
+        return
     plan = BERRY_TOPUP_PLANS.get(plan_key)
     if not plan:
         return
@@ -4509,6 +4517,24 @@ def _topup_plan_for_order(order: dict):
 
 
 async def checkout_ai_topup(update: Update, context: ContextTypes.DEFAULT_TYPE, key: str):
+    user, chat = update.effective_user, update.effective_chat
+    if not user or not chat or chat.type != "private" or chat.id != user.id:
+        return
+    from studio_telegram import available as studio_available
+    studio = studio_available(update, context)
+    if user.id != ADMIN_ID and not (studio and studio.customer_mode):
+        return
+    if studio and not studio.customer_mode:
+        await update.callback_query.message.reply_text("⚠️ Wallet staging tidak menerima pembayaran sebenar.")
+        return
+    if studio and studio.customer_mode:
+        try:
+            ready = await asyncio.to_thread(studio.remaining) > 0
+        except Exception:
+            ready = False
+        if not ready:
+            await update.callback_query.message.reply_text("⚠️ Top Up Studio dijeda sementara. Tiada bayaran diterima.")
+            return
     if not _topup_enabled():
         await update.callback_query.message.reply_text(
             "🚧 Checkout belum diaktifkan. Sila cuba lagi selepas pengumuman rasmi.")
@@ -7461,10 +7487,12 @@ def build_app() -> Application:
     app.add_handler(MessageHandler(filters.Document.ALL, _turnitin_document_router))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message)); log.info("[HANDLERS] message handler registered")
     app.add_error_handler(on_error)
-    # Owner-only paid Studio pilot using a dedicated staging wallet and budget.
+    # Paid Studio: exclusive production customer mode or isolated owner pilot.
+    global _STUDIO_CUSTOMER_READY
     try:
         from studio_telegram import install as install_studio_pilot
-        install_studio_pilot(app, _get_env, ADMIN_ID, BOT_TOKEN)
+        studio = install_studio_pilot(app, _get_env, ADMIN_ID, BOT_TOKEN)
+        _STUDIO_CUSTOMER_READY = bool(studio and studio.customer_mode)
     except Exception as exc:
         log.warning("[AI_STUDIO] pilot not installed: %s", type(exc).__name__)
     # ── Controlled AI Video flow (disabled unless explicitly configured) ─────

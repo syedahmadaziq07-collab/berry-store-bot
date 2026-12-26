@@ -36,5 +36,31 @@ class StudioTests(unittest.TestCase):
         with self.assertRaises(JobError):self.flow.prepare(USER+1,5,'image','hello','1:1')
         self.worker.budget_id=None
         with self.assertRaises(JobError):StudioController(self.worker,self.builder,owner_id=USER)
+    def test_customer_mode_recovery_uses_real_job_owner(self):
+        self.worker.budget_scope='customer'
+        self.store.customer_budget_remaining=lambda _:1000
+        flow=StudioController(self.worker,self.builder,owner_id=USER,customer_mode=True)
+        user=USER+1
+        self.provider.submit.return_value={'request_id':'img1','status_url':'https://queue.fal.run/fal-ai/flux/requests/img1/status','response_url':'https://queue.fal.run/fal-ai/flux/requests/img1'}
+        self.provider.status.return_value={'request_id':'img1','status':'IN_QUEUE'}
+        ticket=flow.prepare(user,8,'image','hello','1:1')['ticket_id']
+        with self.assertRaises(JobError): flow.confirm(USER,ticket)
+        flow.confirm(user,ticket)
+        with self.assertRaises(JobError): flow.status(USER,ticket)
+        self.provider.status.return_value={'request_id':'img1','status':'COMPLETED'}
+        self.provider.result.return_value={'images':[{'url':'https://v3.fal.media/test.jpg'}]}
+        flow.recover_once()
+        self.delivery.send.assert_called_once_with(user,'image','https://v3.fal.media/test.jpg')
+        self.assertEqual(flow.status(user,ticket)['job']['state'],'delivered')
+        with self.assertRaises(JobError):flow.authorize(user,False)
+    def test_customer_budget_exhaustion_blocks_quote(self):
+        self.worker.budget_scope='customer'
+        self.store.customer_budget_remaining=lambda _:0
+        flow=StudioController(self.worker,self.builder,owner_id=USER,customer_mode=True)
+        with self.assertRaises(JobError):flow.prepare(USER+1,9,'image','hello','1:1')
+        self.provider.submit.assert_not_called()
+        self.assertEqual(self.store.debits,0)
+    def test_mode_scope_mismatch_denied(self):
+        with self.assertRaises(JobError):StudioController(self.worker,self.builder,owner_id=USER,customer_mode=True)
     def test_dispatch_media(self):
         image,video=Mock(),Mock();d=MediaDelivery(image,video);d.send(USER,'image','url');image.send.assert_called_once();video.send.assert_not_called()

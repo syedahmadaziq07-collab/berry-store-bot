@@ -1,7 +1,23 @@
 -- AI Studio shared media job lifecycle, based on the existing verified staging RPC.
 -- Existing job/ledger IDs remain unchanged; video:* keys are retained for idempotency.
--- Requires previously installed AI video lifecycle and approved staging test budget.
+-- Requires the lifecycle bootstrap. Customer budget is OFF until an owner provisions it.
 BEGIN;
+CREATE TABLE IF NOT EXISTS berry_private.ai_studio_customer_budgets (
+ tenant_id uuid NOT NULL REFERENCES public.tenants(id),
+ budget_id uuid NOT NULL,
+ max_cost_cents bigint NOT NULL CHECK(max_cost_cents>0),
+ max_generations integer NOT NULL CHECK(max_generations>0),
+ reserved_cost_cents bigint NOT NULL DEFAULT 0 CHECK(reserved_cost_cents>=0 AND reserved_cost_cents<=max_cost_cents),
+ reserved_generations integer NOT NULL DEFAULT 0 CHECK(reserved_generations>=0 AND reserved_generations<=max_generations),
+ expires_at timestamptz NOT NULL,
+ enabled boolean NOT NULL DEFAULT false,
+ PRIMARY KEY(tenant_id,budget_id)
+);
+ALTER TABLE berry_private.ai_studio_customer_budgets ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON berry_private.ai_studio_customer_budgets FROM PUBLIC,anon,authenticated,service_role;
+GRANT SELECT ON berry_private.ai_studio_customer_budgets TO service_role;
+GRANT UPDATE (reserved_cost_cents,reserved_generations) ON berry_private.ai_studio_customer_budgets TO service_role;
+GRANT UPDATE (reserved_cost_cents,reserved_generations) ON berry_private.ai_video_test_budgets TO service_role;
 CREATE OR REPLACE FUNCTION public.berry_video_job(p_tenant uuid, p_job uuid, p_action text, p_payload jsonb DEFAULT '{}'::jsonb)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -43,6 +59,13 @@ BEGIN
   IF j.job_id IS NOT NULL THEN
    IF j.user_id<>u OR j.request_hash<>h OR j.quote<>q OR j.arguments<>p_payload->'arguments' THEN RAISE EXCEPTION 'idempotency conflict'; END IF;
   ELSE
+   -- Serialize new jobs per wallet. Ambiguous external outcomes stay held.
+   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(
+    'berry-studio-user:'||p_tenant::text||':'||u::text,0));
+   IF EXISTS (SELECT 1 FROM berry_private.ai_video_jobs
+      WHERE tenant_id=p_tenant AND user_id=u AND state NOT IN ('delivered','refunded')) THEN
+    RAISE EXCEPTION 'one active generation per account';
+   END IF;
    PERFORM public.ai_wallet_apply_transaction(p_tenant,u,-(d::numeric/100),'debit',
     'video:debit:'||p_job::text,p_job::text,'AI Studio reservation');
    INSERT INTO berry_private.ai_video_jobs(tenant_id,job_id,user_id,request_hash,arguments,quote,debit_cents,state)
@@ -58,14 +81,33 @@ BEGIN
     IF j.state='reserved' THEN
      -- Reserve worst-case ALL-IN MYR cost before outbound POST. Unknown outcomes keep it consumed.
      IF (j.quote->>'all_in_cost_cents')::bigint<=0 THEN RAISE EXCEPTION 'positive verified cost bound required'; END IF;
-     UPDATE berry_private.ai_video_test_budgets
-      SET reserved_cost_cents=reserved_cost_cents+(j.quote->>'all_in_cost_cents')::bigint,
-          reserved_generations=reserved_generations+1
-      WHERE tenant_id=p_tenant AND budget_id=(p_payload->>'budget_id')::uuid
-       AND test_user_id=j.user_id AND expires_at>now()
-       AND reserved_generations<max_generations
-       AND reserved_cost_cents+(j.quote->>'all_in_cost_cents')::bigint<=max_cost_cents;
-     IF NOT FOUND THEN RAISE EXCEPTION 'approved test budget unavailable or exhausted'; END IF;
+     IF p_payload->>'budget_scope'='customer' THEN
+      -- Only the two reviewed offers can use the customer spending cap.
+      IF NOT ((j.quote->>'tool_key'='image' AND j.quote->>'provider_model_id'='fal-ai/flux/schnell') OR (j.quote->>'tool_key'='video' AND j.quote->>'provider_model_id'='minimax/h3-max-turbo/text-to-video'))
+       OR (j.quote->>'tool_key'='video' AND (j.arguments->>'duration' IS DISTINCT FROM '10'
+        OR j.arguments->>'resolution' IS DISTINCT FROM '480P'
+        OR j.arguments->>'generate_audio' IS DISTINCT FROM 'false'
+        OR j.arguments->>'enable_safety_checker' IS DISTINCT FROM 'true')) THEN
+       RAISE EXCEPTION 'unreviewed customer offer';
+      END IF;
+      UPDATE berry_private.ai_studio_customer_budgets
+       SET reserved_cost_cents=reserved_cost_cents+(j.quote->>'all_in_cost_cents')::bigint,
+           reserved_generations=reserved_generations+1
+       WHERE tenant_id=p_tenant AND budget_id=(p_payload->>'budget_id')::uuid
+        AND enabled AND expires_at>now()
+        AND reserved_generations<max_generations
+        AND reserved_cost_cents+(j.quote->>'all_in_cost_cents')::bigint<=max_cost_cents;
+     ELSIF coalesce(p_payload->>'budget_scope','test')='test' THEN
+      UPDATE berry_private.ai_video_test_budgets
+       SET reserved_cost_cents=reserved_cost_cents+(j.quote->>'all_in_cost_cents')::bigint,
+           reserved_generations=reserved_generations+1
+       WHERE tenant_id=p_tenant AND budget_id=(p_payload->>'budget_id')::uuid
+        AND test_user_id=j.user_id AND expires_at>now()
+        AND reserved_generations<max_generations
+        AND reserved_cost_cents+(j.quote->>'all_in_cost_cents')::bigint<=max_cost_cents;
+     ELSE RAISE EXCEPTION 'invalid budget scope';
+     END IF;
+     IF NOT FOUND THEN RAISE EXCEPTION 'approved spending budget unavailable or exhausted'; END IF;
      j.budget_id:=(p_payload->>'budget_id')::uuid;
      j.budget_reserved_cents:=(j.quote->>'all_in_cost_cents')::bigint;
      j.submission_tags:=jsonb_build_object('berry_job',p_job::text,'berry_hash',j.request_hash,'berry_tenant',p_tenant::text);
@@ -143,5 +185,18 @@ END $function$
 ;
 REVOKE ALL ON FUNCTION public.berry_video_job(uuid,uuid,text,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.berry_video_job(uuid,uuid,text,jsonb) TO service_role;
+CREATE OR REPLACE FUNCTION public.berry_studio_customer_budget_status(p_tenant uuid,p_budget uuid)
+RETURNS jsonb LANGUAGE plpgsql SET search_path TO '' AS $$
+DECLARE b berry_private.ai_studio_customer_budgets%ROWTYPE;
+BEGIN
+ IF current_user NOT IN ('service_role','postgres') OR
+ coalesce(current_setting('request.jwt.claims',true),'{}')::jsonb->>'role' IS DISTINCT FROM 'service_role'
+ THEN RAISE EXCEPTION 'server role required' USING ERRCODE='42501'; END IF;
+ SELECT * INTO b FROM berry_private.ai_studio_customer_budgets WHERE tenant_id=p_tenant AND budget_id=p_budget;
+ RETURN jsonb_build_object('remaining_cost_cents',CASE WHEN b.enabled AND b.expires_at>now()
+  AND b.reserved_generations<b.max_generations THEN b.max_cost_cents-b.reserved_cost_cents ELSE 0 END);
+END $$;
+REVOKE ALL ON FUNCTION public.berry_studio_customer_budget_status(uuid,uuid) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.berry_studio_customer_budget_status(uuid,uuid) TO service_role;
 COMMIT;
 

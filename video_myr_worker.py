@@ -157,6 +157,21 @@ class MyrVideoJobStore:
         except (httpx.HTTPError, ValueError, TypeError):
             raise JobError("Reconciliation unconfirmed; retry identical case only") from None
 
+    def customer_budget_remaining(self, budget_id):
+        if self._client is None:
+            self._client = httpx.Client(timeout=15, follow_redirects=False)
+        try:
+            r = self._client.post(self._url + "/rest/v1/rpc/berry_studio_customer_budget_status",
+                headers={"apikey": self._key, "Authorization": "Bearer " + self._key},
+                json={"p_tenant": self.tenant_id, "p_budget": str(UUID(budget_id))})
+            r.raise_for_status()
+            remaining = r.json()["remaining_cost_cents"]
+            if type(remaining) is not int or remaining < 0:
+                raise ValueError()
+            return remaining
+        except (httpx.HTTPError, ValueError, TypeError, KeyError):
+            raise JobError("Verified customer budget unavailable") from None
+
     def balance(self, user_id):
         from decimal import Decimal
         if type(user_id) is not int or user_id <= 0:
@@ -202,9 +217,12 @@ class MyrVideoJobStore:
 
 
 class MyrVideoWorker:
-    def __init__(self, store, provider, delivery, *, budget_id=None, verified_costs=None, verified_until=None, allow_external=False):
+    def __init__(self, store, provider, delivery, *, budget_id=None, verified_costs=None, verified_until=None, allow_external=False, budget_scope="test"):
         self.store, self.provider, self.delivery = store, provider, delivery
         self.allow_external = allow_external is True
+        if budget_scope not in ("test", "customer"):
+            raise JobError("Invalid budget scope")
+        self.budget_scope = budget_scope
         self.budget_id = str(UUID(budget_id)) if budget_id else None
         # Server-reviewed bindings: request hash -> all-in worst-case cost in MYR cents.
         # Never populate this from customer input or an unverified mapping row.
@@ -229,7 +247,7 @@ class MyrVideoWorker:
                 or type(self.verified_costs.get(job["request_hash"])) is not int
                 or self.verified_costs[job["request_hash"]] != q["all_in_cost_cents"]):
             raise JobError("Verified parameter-bound cost and approved test budget required")
-        claim = self.store.action(job_id, "claim_submit", {"budget_id": self.budget_id})
+        claim = self.store.action(job_id, "claim_submit", {"budget_id": self.budget_id, "budget_scope": self.budget_scope})
         if claim.get("claimed") is not True:
             return claim
         tags = claim.get("submission_tags")

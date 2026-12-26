@@ -1,8 +1,4 @@
-"""Budget-capped Berry AI Studio pilot: actual paid job lifecycle for image/video.
-
-No calls on import. Only the owner plus an isolated staging stores and reviewed
-budget may use the pilot. Production launch deliberately requires a separate gate.
-"""
+"""Budget-capped Berry AI Studio, with mutually exclusive owner and customer modes."""
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING
 from threading import RLock
@@ -63,20 +59,28 @@ class StudioOfferBuilder:
 
 
 class StudioController:
-    def __init__(self, worker, builder, *, owner_id):
+    def __init__(self, worker, builder, *, owner_id, customer_mode=False):
         if type(owner_id) is not int or owner_id<=0 or not worker.budget_id or not worker.allow_external:
-            raise JobError('Explicit pilot identity and budget required')
+            raise JobError('Explicit owner identity and budget required')
+        if type(customer_mode) is not bool or worker.budget_scope != ('customer' if customer_mode else 'test'):
+            raise JobError('Studio mode and budget scope mismatch')
+        self.customer_mode=customer_mode
         self.worker,self.builder,self.owner_id=worker,builder,owner_id
         self._lock=RLock()
 
     def authorize(self, user, private=True):
-        if user!=self.owner_id or private is not True:
-            raise JobError('AI Studio pilot is owner-only')
+        if type(user) is not int or user<=0 or private is not True or (not self.customer_mode and user!=self.owner_id):
+            raise JobError('AI Studio identity is not authorized')
+
+    def remaining(self):
+        return self.worker.store.customer_budget_remaining(self.worker.budget_id) if self.customer_mode else None
 
     def prepare(self,user,update_id,kind,prompt,ratio):
         self.authorize(user)
         with self._lock:
             q,args,label,expiry=self.builder(kind,prompt,ratio)
+            if self.customer_mode and self.remaining() < q['all_in_cost_cents']:
+                raise JobError('Studio capacity unavailable')
             if self.worker.store.balance(user)*100 < q['debit_cents']:
                 raise JobError('Insufficient Berry Credits')
             ticket=telegram_job_id(self.worker.store.tenant_id,update_id)
@@ -130,15 +134,26 @@ class StudioController:
         with self._lock:
             return self.worker.store.checkout(user,str(UUID(ticket_id)),'cancel')
 
+    def status(self,user,ticket_id):
+        self.authorize(user)
+        ticket_id=str(UUID(ticket_id))
+        with self._lock:
+            ticket=self.worker.store.checkout(user,ticket_id,'get')
+            if ticket['state']=='confirmed':
+                ticket['job']=self.worker.store.action(ticket_id,'get')
+            return ticket
+
     def recover_once(self):
         with self._lock:
             outcomes=[]
             for row in self.worker.store.recoverable(20):
                 try:
                     ticket_id=str(UUID(row['job_id']))
-                    ticket=self.worker.store.checkout(self.owner_id,ticket_id,'get')
+                    job=self.worker.store.action(ticket_id,'get')
+                    user=job['user_id']; self.authorize(user)
+                    ticket=self.worker.store.checkout(user,ticket_id,'get')
                     if ticket['state']=='confirmed':
-                        outcomes.append(self.confirm(self.owner_id,ticket_id))
+                        outcomes.append(self.confirm(user,ticket_id))
                 except Exception:
                     continue  # no re-POST or refund in an unknown state
             return outcomes
