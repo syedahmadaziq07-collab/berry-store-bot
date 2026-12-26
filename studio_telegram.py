@@ -1,5 +1,6 @@
 """Telegram integration for budget-capped customer Studio and isolated owner pilot."""
 import asyncio
+import logging
 from decimal import Decimal
 from telegram import InlineKeyboardButton,InlineKeyboardMarkup
 from ai_pricing_engine import OperationalCosts
@@ -13,6 +14,7 @@ from video_myr_worker import MyrVideoJobStore,MyrVideoWorker,JobError
 
 STAGING_URL='https://cirsdvkfkvypprnmyykk.supabase.co'
 PRODUCTION_URL='https://gtqthdxltczovkiuoyyr.supabase.co'
+log=logging.getLogger(__name__)
 
 
 def install(app,env,owner,bot_token):
@@ -44,6 +46,8 @@ def install(app,env,owner,bot_token):
     flow=StudioController(worker,builder,owner_id=owner,customer_mode=customers,owner_only=production_owner_only)
     app.bot_data['berry_studio_pilot']=flow
     app.job_queue.run_repeating(recovery,interval=15,first=5,name='berry_studio_pilot_recovery')
+    if customers:
+        app.job_queue.run_repeating(readiness,interval=60,first=7,name='berry_studio_readiness')
     return flow
 
 
@@ -76,12 +80,16 @@ async def menu(update,context):
     except Exception: label='Tidak tersedia'
     rows=[[('🖼️ AI Image · FLUX','studio_pilot:image'),('🎬 AI Video · MiniMax 10s','studio_pilot:video')]]
     if flow.customer_mode:
-        try: ready=await asyncio.to_thread(flow.remaining)>0
-        except Exception: ready=False
+        try: modes=await asyncio.to_thread(flow.available_modes)
+        except Exception: modes=()
+        ready=bool(modes)
         heading='🍓 BERRY AI STUDIO — UJIAN PEMILIK PRODUCTION' if flow.owner_only else '🍓 BERRY AI STUDIO'
         if ready:
+            options={'image':('🖼️ AI Image · FLUX','studio_pilot:image'),'video':('🎬 AI Video · MiniMax 10s','studio_pilot:video')}
+            rows=[[options[k] for k in modes]]
             rows.append([('💳 Top Up Berry Credits','ai_studio:topup'),('💰 Wallet / History','ai_studio:wallet')])
-            intro='Baki: '+label+' Berry Credits\nPilih Image atau Video. Harga ditunjukkan sebelum anda sahkan.'
+            intro='Baki: '+label+' Berry Credits\nPilih generation yang tersedia. Harga ditunjukkan sebelum anda sahkan.'
+            if len(modes)<2: intro+='\nSesetengah generation dijeda kerana had kapasiti.'
         else:
             rows=[[('💰 Wallet / History','ai_studio:wallet')]]
             intro='Baki: '+label+' Berry Credits\nGeneration baharu dijeda buat sementara. Job sedia ada tetap diproses.'
@@ -129,8 +137,14 @@ async def prompt(update,context):
         p=t['payload'];q=p['quote'];ident=t['ticket_id']
         wallet='wallet Berry Credits' if flow.customer_mode else 'wallet staging'
         await send(update,f"{p['label']}\nHarga: {q['credits']:,} Berry Credits (RM{q['debit_cents']/100:.2f})\nQuote sah 5 minit. Confirm akan debit {wallet} dan menghantar satu job.",[[('✅ Confirm','studio_pilot:confirm:'+ident),('❌ Cancel','studio_pilot:cancel:'+ident)]])
+    except JobError as exc:
+        if str(exc)=='Insufficient Berry Credits':
+            rows=[[('💳 Top Up Berry Credits','ai_studio:topup')]] if flow.customer_mode else []
+            await send(update,'⚠️ Baki Berry Credits tidak mencukupi. Tiada debit.',rows+[[('🍓 Studio','ai_video')]])
+        else:
+            await send(update,'⚠️ Generation belum tersedia. Tiada debit.',[[('🍓 Studio','ai_video')]])
     except Exception:
-        await send(update,'⚠️ Harga, baki atau sambungan belum dapat disahkan. Tiada debit.',[[('🍓 Studio','ai_video')]])
+        await send(update,'⚠️ Harga atau sambungan belum dapat disahkan. Tiada debit.',[[('🍓 Studio','ai_video')]])
     return True
 
 
@@ -138,3 +152,13 @@ async def recovery(context):
     flow=context.application.bot_data.get('berry_studio_pilot')
     if flow:
         await asyncio.to_thread(flow.recover_once)
+
+
+async def readiness(context):
+    flow=context.application.bot_data.get('berry_studio_pilot')
+    if not flow or not flow.customer_mode:return
+    try:
+        modes=await asyncio.to_thread(flow.available_modes,True)
+        log.info('[AI_STUDIO] runtime readiness verified; available_modes=%s',','.join(modes) or 'none')
+    except Exception as exc:
+        log.warning('[AI_STUDIO] runtime readiness failed: %s',type(exc).__name__)

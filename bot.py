@@ -4529,7 +4529,7 @@ async def checkout_ai_topup(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         return
     if studio and studio.customer_mode:
         try:
-            ready = await asyncio.to_thread(studio.remaining) > 0
+            ready = bool(await asyncio.to_thread(studio.available_modes))
         except Exception:
             ready = False
         if not ready:
