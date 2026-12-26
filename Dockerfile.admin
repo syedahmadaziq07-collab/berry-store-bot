@@ -10,7 +10,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 COPY requirements-admin.txt ./
 RUN pip install --no-cache-dir -r requirements-admin.txt && useradd --uid 10001 --create-home berry
-COPY admin_app.py ./
+COPY admin_app.py release_readiness.py ./
 COPY ai_model_mapping.py ./
 COPY ai_model_mapping_store.py ./
 COPY --from=frontend /build/dist/ ./frontend/dist/

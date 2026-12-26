@@ -5,6 +5,9 @@ on:
     paths:
       - 'bot.py'
       - 'telegram_image_flow.py'
+      - 'ai_image_consent_store.py'
+      - 'release_readiness.py'
+      - 'tests/test_release_readiness.py'
       - 'telegram_image_delivery.py'
       - 'telegram_image_offer_builder.py'
       - 'staging_job_worker.py'
@@ -18,6 +21,9 @@ on:
     paths:
       - 'bot.py'
       - 'telegram_image_flow.py'
+      - 'ai_image_consent_store.py'
+      - 'release_readiness.py'
+      - 'tests/test_release_readiness.py'
       - 'telegram_image_delivery.py'
       - 'telegram_image_offer_builder.py'
       - 'staging_job_worker.py'
@@ -44,3 +50,5 @@ jobs:
         run: |
           python -m unittest discover -s tests -p test_telegram_image_flow.py -v
           python -m unittest discover -s tests -p test_telegram_image_delivery.py -v
+      - name: Read-only release inventory and durable image preview
+        run: python -m unittest discover -s tests -p test_release_readiness.py -v

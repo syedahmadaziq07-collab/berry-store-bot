@@ -56,10 +56,19 @@ class AdminSecurityTests(unittest.TestCase):
         return response
 
     def test_every_admin_read_requires_session(self):
-        for path in ['auth/me', 'dashboard/overview', 'shop/products', 'shop/categories', 'orders', 'credentials', 'customers', 'wallet', 'referrals', 'bot-settings', 'ai/tools', 'ai/models', 'broadcast', 'system/health', 'system/audit-logs']:
+        for path in ['auth/me', 'dashboard/overview', 'shop/products', 'shop/categories', 'orders', 'credentials', 'customers', 'wallet', 'referrals', 'bot-settings', 'ai/tools', 'ai/models', 'broadcast', 'system/health', 'system/audit-logs', 'system/release-readiness']:
             with self.subTest(path=path):
                 response = self.client.get(API + '/' + path, base_url=BASE)
                 self.assertEqual(response.status_code, 401)
+        self.assertEqual(self.store.calls, [])
+
+    def test_release_readiness_not_configured_does_not_query_business_rows(self):
+        self.login()
+        self.store.calls.clear()
+        result = self.client.get(API + '/system/release-readiness', base_url=BASE)
+        self.assertEqual(result.status_code, 200)
+        self.assertFalse(result.json["productionVerified"])
+        self.assertEqual(result.json["schemaStatus"], "not_configured")
         self.assertEqual(self.store.calls, [])
 
     def test_login_cookie_flags_and_no_password_in_response(self):

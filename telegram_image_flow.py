@@ -9,8 +9,6 @@ Delivery gap I11 is handled by TelegramImageDelivery (sendPhoto) below.
 """
 from dataclasses import dataclass
 
-from dataclasses import dataclass
-
 from staging_job_worker import JobQuote
 from video_myr_worker import JobError, request_hash, telegram_job_id
 
@@ -77,10 +75,9 @@ class TelegramImageFlow:
         self.authorize(user_id)
         from uuid import UUID
         ticket_id = str(UUID(ticket_id))
+        if not self.worker.allow_external or not self.worker.budget_id:
+            raise JobError('Generation belum diaktifkan; tiada debit dibuat')
         ticket = self.worker.store.checkout(user_id, ticket_id, 'get')
-        if ticket['state'] == 'pending':
-            if not self.worker.allow_external or not self.worker.budget_id:
-                raise JobError('Generation belum diaktifkan; tiada debit dibuat')
         return self.worker.store.checkout(user_id, ticket_id, 'confirm')
 
     def cancel(self, user_id, ticket_id):

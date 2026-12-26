@@ -55,7 +55,8 @@ class PricingEngineTests(unittest.TestCase):
     def test_price_includes_rm1_margin_and_rounds(self):
         out = price_product(get_product("minimax_turbo_video"), pricing_doc(),
                             fx_rate=FX, operational=OPS, now=NOW)
-        self.assertGreaterEqual(out["debit_cents"] - out["total_cost_cents"], 100)
+        self.assertGreaterEqual(out["debit_cents"] - out["total_cost_cents"] - out["estimated_payment_fee_cents"], 100)
+        self.assertEqual(out["estimated_margin_cents"], out["debit_cents"] - out["total_cost_cents"] - out["estimated_payment_fee_cents"])
         self.assertEqual(out["credits"] % 25, 0)
 
     def test_approved_rm020_fixed_buffer_and_zero_gateway_fee(self):
@@ -192,6 +193,17 @@ class QuotationServiceTests(unittest.TestCase):
         b = self.svc.create(**dict(self.kwargs, idempotency_key="tg-update-1",
                                    now=NOW + 5))
         self.assertEqual(a["quote_id"], b["quote_id"])
+
+    def test_idempotency_rejects_changed_prompt_and_ratio(self):
+        self.svc.create(**dict(self.kwargs, idempotency_key="same-key"))
+        for changed in ({"prompt": "different"}, {"aspect_ratio": "9:16"}):
+            with self.assertRaisesRegex(QuotationError, "replay"):
+                self.svc.create(**(self.kwargs | changed | {"idempotency_key": "same-key"}))
+
+    def test_public_view_does_not_expose_pricing_inputs_or_signature(self):
+        view = self.svc.customer_view(self.svc.create(**self.kwargs))
+        for key in ("provider_rate_usd", "model_id", "integrity", "prompt_sha256", "tenant_id", "customer_id"):
+            self.assertNotIn(key, view)
 
     def test_rate_limit_blocks_flood(self):
         with self.assertRaises(QuotationError):
