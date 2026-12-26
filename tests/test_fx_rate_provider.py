@@ -140,6 +140,22 @@ class FXProviderTests(unittest.TestCase):
         self.assertIsInstance(rate.myr_per_usd, Decimal)
         self.assertIn("reference", rate.source)
 
+    def test_ecb_cross_fallback_from_verified_xml(self):
+        from fx_rate_provider import ECB_ENDPOINT,ECB_SOURCE
+        xml=f'<Envelope><Cube><Cube time="{TODAY}"><Cube currency="USD" rate="1.2"/><Cube currency="MYR" rate="5.04"/></Cube></Cube></Envelope>'
+        def handler(req):
+            if str(req.url)==ECB_ENDPOINT:return httpx.Response(200,content=xml.encode())
+            return httpx.Response(503,json={})
+        p=FXRateProvider(client=httpx.Client(transport=httpx.MockTransport(handler)),ecb_fallback=True)
+        self.assertEqual(p.get_rate().source,ECB_SOURCE)
+        self.assertEqual(p.get_rate().myr_per_usd,Decimal('4.2'))
+    def test_ecb_dated_snapshot_and_expiration(self):
+        from fx_rate_provider import ECB_SNAPSHOT_SOURCE
+        p=FXRateProvider(client=client(status=503),ecb_fallback=True,ecb_snapshot=f'{TODAY},1.2,5.04')
+        self.assertEqual(p.get_rate().myr_per_usd,Decimal('4.2'))
+        self.assertEqual(p.get_rate().source,ECB_SNAPSHOT_SOURCE)
+        p=FXRateProvider(client=client(status=503),ecb_fallback=True,ecb_snapshot='2000-01-01,1.2,5.04')
+        with self.assertRaises(FXRateUnavailable):p.get_rate()
     def test_constructor_validations(self):
         with self.assertRaises(FXRateUnavailable):
             FXRateProvider(max_published_age_days=0)

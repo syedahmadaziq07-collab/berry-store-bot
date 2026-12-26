@@ -39,7 +39,8 @@ def install(app,env,owner,bot_token):
         raise JobError('Missing isolated Studio mode configuration')
     if app.job_queue is None: raise JobError('Studio recovery job queue required')
     ops=OperationalCosts(Decimal(env('BERRY_AI_PAYMENT_FEE_FRACTION')),Decimal(env('BERRY_AI_FIXED_COST_MYR')))
-    fx=FXRateProvider(buffer_fraction=Decimal(env('BERRY_AI_FX_BUFFER') or '0.02'))
+    fx=FXRateProvider(buffer_fraction=Decimal(env('BERRY_AI_FX_BUFFER') or '0.02'),
+                      ecb_fallback=True,ecb_snapshot=env('BERRY_AI_FX_ECB_SNAPSHOT'))
     builder=StudioOfferBuilder(VerifiedFalPricing(env('FAL_KEY')),fx.get_rate,ops)
     delivery=MediaDelivery(TelegramImageDelivery(bot_token),TelegramVideoDelivery(bot_token))
     worker=MyrVideoWorker(MyrVideoJobStore(url,key,tenant),FalProvider(env('FAL_KEY')),delivery,budget_id=budget,allow_external=True,budget_scope="customer" if customers else "test")

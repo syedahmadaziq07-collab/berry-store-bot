@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import threading
 import time
+from xml.etree import ElementTree as ET
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -30,6 +31,9 @@ from ai_pricing_engine import FXRate
 
 SOURCE = "frankfurter.dev-v2-reference"
 ENDPOINT = "https://api.frankfurter.dev/v2/rate/usd/myr"
+ECB_ENDPOINT = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
+ECB_SOURCE = "ecb-euro-cross-reference"
+ECB_SNAPSHOT_SOURCE = "ecb-euro-cross-reference-verified-snapshot"
 DEFAULT_MAX_PUBLISHED_AGE_DAYS = 4     # daily rate: covers weekend + 1 holiday
 DEFAULT_CACHE_TTL_SECONDS = 1800       # 30 min between network fetches
 DEFAULT_TIMEOUT_SECONDS = 10
@@ -46,7 +50,8 @@ class FXRateProvider:
     def __init__(self, *, client=None,
                  max_published_age_days=DEFAULT_MAX_PUBLISHED_AGE_DAYS,
                  cache_ttl_seconds=DEFAULT_CACHE_TTL_SECONDS,
-                 buffer_fraction=Decimal("0.02"), clock=None):
+                 buffer_fraction=Decimal("0.02"), clock=None,
+                 ecb_fallback=False, ecb_snapshot=None):
         if not (isinstance(max_published_age_days, int) and max_published_age_days >= 1):
             raise FXRateUnavailable("Invalid FX freshness window")
         if not (isinstance(cache_ttl_seconds, int) and 60 <= cache_ttl_seconds <= 86400):
@@ -55,6 +60,8 @@ class FXRateProvider:
                 Decimal("0") <= buffer_fraction < Decimal("0.5")):
             raise FXRateUnavailable("Invalid FX buffer")
         self._client = client
+        self._ecb_fallback = ecb_fallback is True
+        self._ecb_snapshot = ecb_snapshot
         self._clock = clock or time.time
         self._max_age_days = max_published_age_days
         self._cache_ttl = cache_ttl_seconds
@@ -87,7 +94,7 @@ class FXRateProvider:
         if not isinstance(payload, dict):
             raise FXRateUnavailable("Invalid FX response schema")
         date = payload.get("date")
-        if payload.get("base") != "USD" or payload.get("quote") != "MYR" \
+        if str(payload.get("base")).upper() != "USD" or str(payload.get("quote")).upper() != "MYR" \
                 or "rate" not in payload or not isinstance(date, str):
             raise FXRateUnavailable("Invalid FX currency pair or schema")
         try:
@@ -122,6 +129,49 @@ class FXRateProvider:
             time.sleep(1)
         raise last_exc or FXRateUnavailable("FX source failed")
 
+    def _ecb_cross(self,date,usd,myr):
+        try:
+            usd,myr=Decimal(str(usd)),Decimal(str(myr))
+            if not usd.is_finite() or not myr.is_finite() or usd<=0 or myr<=0:
+                raise ValueError()
+            value=myr/usd
+        except (InvalidOperation,ValueError,TypeError,ZeroDivisionError):
+            raise FXRateUnavailable("Invalid ECB cross-rate values") from None
+        return value,self._published_timestamp(date,now=int(self._clock()))
+
+    def _fetch_ecb(self):
+        try:
+            if self._client is None:
+                with httpx.Client(timeout=DEFAULT_TIMEOUT_SECONDS,follow_redirects=False) as owned:
+                    response=owned.get(ECB_ENDPOINT)
+            else:
+                response=self._client.get(ECB_ENDPOINT)
+            response.raise_for_status()
+            raw=response.content
+            if not isinstance(raw,bytes) or len(raw)>256000 or b'<!DOCTYPE' in raw.upper():
+                raise ValueError()
+            root=ET.fromstring(raw)
+            dates=[el for el in root.iter() if el.tag.split('}')[-1]=='Cube' and 'time' in el.attrib]
+            if len(dates)!=1:
+                raise ValueError()
+            leaves=[el for el in dates[0] if el.tag.split('}')[-1]=='Cube']
+            values={}
+            for currency in ('USD','MYR'):
+                matches=[el.attrib.get('rate') for el in leaves if el.attrib.get('currency')==currency]
+                if len(matches)!=1:raise ValueError()
+                values[currency]=matches[0]
+            return self._ecb_cross(dates[0].attrib['time'],values['USD'],values['MYR'])
+        except (httpx.HTTPError,ET.ParseError,ValueError,TypeError,KeyError):
+            raise FXRateUnavailable("ECB reference unavailable") from None
+
+    def _snapshot_cross(self):
+        # Operator-provided, independently verified ECB published date and
+        # EUR/USD, EUR/MYR pair; same freshness and safety buffer as live feeds.
+        if not isinstance(self._ecb_snapshot,str):raise FXRateUnavailable("No verified ECB snapshot")
+        fields=self._ecb_snapshot.split(',')
+        if len(fields)!=3:raise FXRateUnavailable("Invalid verified ECB snapshot")
+        return self._ecb_cross(*fields)
+
     def _budget_ok(self, now):
         if now - self._fetch_budget["window_start"] > 300:
             self._fetch_budget = {"window_start": now, "count": 0}
@@ -153,9 +203,21 @@ class FXRateProvider:
                     self._cached = None   # TTL expired → refetch same rate
             if not self._budget_ok(now):
                 raise FXRateUnavailable("FX fetch budget exceeded")
-            value, published = self._fetch()
-            self._fresh(published, now)
-            rate = FXRate(myr_per_usd=value, source=SOURCE,
+            source=SOURCE
+            try:
+                value,published=self._fetch()
+                self._fresh(published,now)
+            except FXRateUnavailable:
+                if not self._ecb_fallback:raise
+                try:
+                    value,published=self._fetch_ecb()
+                    self._fresh(published,now)
+                    source=ECB_SOURCE
+                except FXRateUnavailable:
+                    value,published=self._snapshot_cross()
+                    self._fresh(published,now)
+                    source=ECB_SNAPSHOT_SOURCE
+            rate = FXRate(myr_per_usd=value, source=source,
                           timestamp=published, buffer_fraction=self._buffer)
             self._cached = (rate, now)
             return rate
