@@ -14,6 +14,7 @@ from fal_pricing import PricingUnavailable, VerifiedFalPricing
 from video_myr_worker import JobError
 from telegram_image_flow import VerifiedImageOffer
 from staging_job_worker import JobQuote
+from telegram_image_offer_builder import FLUX_ENDPOINT, flux_image_arguments, flux_billing_units
 
 
 class ProductionModelCatalog:
@@ -44,15 +45,19 @@ class ProductionModelCatalog:
         e = self.entry(endpoint_id)
         if e["tool_key"] != "image":
             raise JobError("Model bukan imej")
+        if endpoint_id != FLUX_ENDPOINT:
+            raise JobError("Image endpoint schema not reviewed")
+        if type(expiry_seconds) is not int or not 1 <= expiry_seconds <= 900:
+            raise JobError("Invalid offer expiry")
+        arguments = flux_image_arguments(prompt, aspect, count)
         quote = pricing.verified_quote_credits(
-            endpoint_id, units=count, fx_rate=fx_rate)
+            endpoint_id, units=flux_billing_units(arguments), fx_rate=fx_rate,
+            expected_units={"megapixel", "megapixels"})
         jq = JobQuote("image", endpoint_id, mapping_revision,
                       quote["credits"], quote["debit_cents"],
                       quote["all_in_cost_cents"],
                       f"verified:{endpoint_id}")
         now = clock() if clock else time.time()
-        arguments = {"prompt": prompt.strip(), "aspect_ratio": aspect,
-                     "num_images": count}
         return VerifiedImageOffer(
             e["label"], f'{e["label"]} {aspect} x{count}', jq, arguments,
             int(now) + expiry_seconds)

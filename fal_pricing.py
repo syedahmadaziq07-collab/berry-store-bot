@@ -103,7 +103,7 @@ class VerifiedFalPricing:
         return float(price), unit
 
     def verified_quote_credits(self, endpoint_id, *, units, fx_rate,
-                               extra_cost_myr="0", confirmed_costs=True):
+                               extra_cost_myr="0", confirmed_costs=True, expected_units=None):
         """Build a Berry-Credits quote from a VERIFIED provider price.
 
         Chains fal_pricing cost_bound (integer cents, ceiling) into the
@@ -115,13 +115,19 @@ class VerifiedFalPricing:
         if confirmed_costs is not True:
             raise PricingUnavailable("Verified provider costs required")
         all_in_cents = self.cost_bound_myr_cents(
-            endpoint_id, units=units, fx_rate=fx_rate)
+            endpoint_id, units=units, fx_rate=fx_rate, expected_units=expected_units)
         api_cost_myr = _D(all_in_cents) / 100
         from berry_credit_pricing import required_credits, gross_profit_myr, CREDITS_PER_MYR
-        credits = required_credits(api_cost_myr, extra_cost_myr=extra_cost_myr)
+        extra = Decimal_price(extra_cost_myr)
+        if extra < 0:
+            raise PricingUnavailable("Invalid extra cost")
+        extra_cents = int((extra * 100).to_integral_value(rounding="ROUND_CEILING"))
+        all_in_cents += extra_cents
+        extra_rounded = _D(extra_cents) / 100
+        credits = required_credits(api_cost_myr, extra_cost_myr=extra_rounded)
         # Align to the existing wallet RPC's common 25-credit (RM0.02) unit.
         credits = ((credits + 24) // 25) * 25
-        if gross_profit_myr(credits, api_cost_myr, extra_cost_myr=extra_cost_myr) < _D("1.00"):
+        if gross_profit_myr(credits, api_cost_myr, extra_cost_myr=extra_rounded) < _D("1.00"):
             raise PricingUnavailable("Insufficient margin")
         debit_cents = int((_D(credits) / _D(CREDITS_PER_MYR) * 100)
                           .to_integral_value(rounding="ROUND_CEILING"))
@@ -129,7 +135,7 @@ class VerifiedFalPricing:
                 "all_in_cost_cents": all_in_cents, "unit_price_usd": None,
                 "endpoint_id": endpoint_id, "units": units}
 
-    def cost_bound_myr_cents(self, endpoint_id, *, units, fx_rate):
+    def cost_bound_myr_cents(self, endpoint_id, *, units, fx_rate, expected_units=None):
         """Worst-case MYR cent cost bound for a verified unit price.
 
         units: integer number of billable units (image count or video seconds)
@@ -137,6 +143,8 @@ class VerifiedFalPricing:
         Returns integer cents (ceiling). Raises on any invalid input.
         """
         price_usd, unit = self.exact_price(endpoint_id)
+        if expected_units is not None and unit not in expected_units:
+            raise PricingUnavailable("Unexpected provider billing unit")
         if type(units) is not int or units <= 0 or units > 10000:
             raise PricingUnavailable("Invalid unit count")
         if isinstance(fx_rate, bool) or not isinstance(fx_rate, (int, float)) or fx_rate <= 0:
