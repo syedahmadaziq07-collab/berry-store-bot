@@ -92,6 +92,8 @@ class QuotationService:
             "catalog_revision": 1,
             "state": "active",
             "_total_cost_cents": priced["total_cost_cents"],
+            "_estimated_payment_fee_cents": priced["estimated_payment_fee_cents"],
+            "_estimated_net_margin_cents": priced["estimated_margin_cents"],
             "_fx_source": priced["fx_source"],
             "_fx_timestamp": priced["fx_timestamp"],
         }
@@ -114,8 +116,13 @@ class QuotationService:
                     result.get("expires_at")):
                 raise QuotationError(
                     "Idempotent quotation unavailable; use a new key")
-            if stored.get("integrity") != self._tag(stored):
+            if not hmac.compare_digest(str(stored.get("integrity") or ""), self._tag(stored)):
                 raise QuotationError("Quotation integrity failure")
+            # Retry may reuse the frozen price, but never another customer's
+            # identity, product, ratio or prompt with the same idempotency key.
+            if any(stored.get(k) != document[k] for k in (
+                    "tenant_id", "customer_id", "product_key", "aspect_ratio", "prompt_sha256")):
+                raise QuotationError("Quotation replay conflicts with original request")
             return dict(stored)
         return dict(document)
 
@@ -135,8 +142,11 @@ class QuotationService:
         expires = _iso_to_epoch(record.get("expires_at"))
         if now > expires:
             raise QuotationError("Quotation telah luput")
-        if record.get("integrity") != self._tag(payload):
+        if not hmac.compare_digest(str(record.get("integrity") or ""), self._tag(payload)):
             raise QuotationError("Quotation telah diubah")
+        if (payload.get("tenant_id") != str(tenant_id) or payload.get("customer_id") != int(customer_id)
+                or payload.get("quote_id") != str(quote_id)):
+            raise QuotationError("Quotation identity mismatch")
         return dict(payload)
 
     def cancel(self, quote_id, *, tenant_id, customer_id, now=None):
@@ -153,7 +163,9 @@ class QuotationService:
 
     def customer_view(self, document):
         """Customer-facing projection: no internal costs or infrastructure."""
-        return {k: v for k, v in document.items() if not k.startswith("_")} | {
+        public_fields = ("quote_id", "created_at", "expires_at", "product_name",
+                         "duration_seconds", "resolution", "aspect_ratio", "credits", "state")
+        return {k: document[k] for k in public_fields if k in document} | {
             "price_myr": f"RM{document['selling_cents'] / 100:.2f}"}
 
 

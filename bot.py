@@ -4021,52 +4021,15 @@ def _install_image_flow(app):
         from telegram_image_flow import TelegramImageFlow
         from telegram_image_offer_builder import VerifiedImageOfferBuilder
 
+        from ai_image_consent_store import ImageConsentStore
+
         class _InertImageWorker:
-            """Inert worker: allows prepare/consent but refuses confirm-time
-            generation until a separately approved runtime gate supplies the
-            real store/provider/delivery and budget."""
+            """Durable preview store, with generation and payment disabled."""
             def __init__(self, tenant_id, token):
-                self.store = _ImageStoreAdapter(tenant_id)
+                self.store = ImageConsentStore(SUPABASE_URL, SUPABASE_SERVICE_KEY, tenant_id)
                 self.delivery = TelegramImageDelivery(token)
                 self.allow_external = False
                 self.budget_id = None
-
-        class _ImageStoreAdapter:
-            """Durable ticket store adapter over the image checkout contract.
-
-            Persists the frozen ticket payload; confirm is refused fail-closed
-            until the approved runtime gate exists (matching the candidate
-            berry_image_checkout SQL semantics)."""
-            def __init__(self, tenant_id):
-                self.tenant_id = tenant_id
-                self._tickets = {}
-
-            def checkout(self, user_id, ticket_id, action, payload=None):
-                payload = payload or {}
-                if action == "prepare":
-                    if ticket_id not in self._tickets:
-                        self._tickets[ticket_id] = dict(
-                            ticket_id=ticket_id, user_id=user_id,
-                            state="pending", payload=payload, job=None)
-                    t = self._tickets[ticket_id]
-                    if t["user_id"] != user_id:
-                        raise JobError("ticket owner mismatch")
-                    if t["payload"].get("request_hash") != payload.get("request_hash"):
-                        raise JobError("ticket replay conflict")
-                    return dict(t)
-                t = self._tickets.get(ticket_id)
-                if t is None:
-                    raise JobError("unknown ticket")
-                if t["user_id"] != user_id:
-                    raise JobError("ticket owner mismatch")
-                if action == "get":
-                    return dict(t)
-                if action == "confirm":
-                    raise JobError("image job reservation not yet enabled")
-                if action == "cancel":
-                    t["state"] = "cancelled"
-                    return dict(t)
-                raise JobError("invalid checkout action")
 
         catalog_entry = _get_env("BERRY_IMAGE_CATALOG_JSON")
         if not catalog_entry:
@@ -4094,7 +4057,10 @@ async def _ai_image_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Entry for the disabled-by-default image prompt flow."""
     flow = _image_flow(context)
     user = update.effective_user
-    if flow is None or user is None or user.id != flow.test_user_id:
+    chat = getattr(update, "effective_chat", None)
+    if (flow is None or user is None or user.id != flow.test_user_id
+            or not chat or chat.type != "private" or chat.id != user.id
+            or flow.offer_builder is None or context.user_data.get("pending_receipt")):
         await _safe_edit_or_send(
             update.callback_query,
             "🖼️ IMAGE STUDIO\n━━━━━━━━━━━━━━━━━━\n\n"
@@ -4125,15 +4091,20 @@ async def _ai_image_prompt_text(update: Update, context: ContextTypes.DEFAULT_TY
     if flow is None or stage is None or stage.get("stage") != "prompt":
         return False
     user = update.effective_user
-    if user is None or user.id != flow.test_user_id:
+    chat = getattr(update, "effective_chat", None)
+    if (user is None or user.id != flow.test_user_id or not chat
+            or chat.type != "private" or chat.id != user.id):
         return False
     prompt = (update.message.text or "").strip() if update.message else ""
+    if prompt == "🏠 Home" or context.user_data.get("pending_receipt"):
+        context.user_data.pop("ai_image_flow", None)
+        return False
     context.user_data.pop("ai_image_flow", None)
     try:
-        ticket = flow.prepare(user.id, update.update_id, prompt)
+        ticket = await asyncio.to_thread(flow.prepare, user.id, update.update_id, prompt)
     except Exception:
         await update.message.reply_text(
-            "⚠️ Prompt tidak sah atau quote telah luput. Tiada debit dibuat.")
+            "⚠️ Preview imej tidak tersedia (prompt, katalog atau database). Tiada debit dibuat.")
         return True
     payload = ticket.get("payload", ticket)
     q = payload.get("quote", {})
@@ -4147,6 +4118,10 @@ async def _ai_image_prompt_text(update: Update, context: ContextTypes.DEFAULT_TY
         f"(RM{(q.get('debit_cents') or 0) / 100:.2f})\n\n"
         "🔒 Preview sahaja — generation belum aktif; tiada debit dibuat. "
         "Quote mempunyai tempoh luput.",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("❌ Cancel preview", callback_data=f"ai_image_cancel:{ident}"),
+            InlineKeyboardButton("🏠 Home", callback_data="home"),
+        ]]),
     )
     return True
 
@@ -4164,15 +4139,19 @@ async def _ai_image_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE, 
 async def _ai_image_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE, ident: str):
     flow = _image_flow(context)
     user = update.effective_user
-    if flow is not None and user is not None:
-        try:
-            flow.cancel(user.id, ident)
-        except Exception:
-            pass
-    await _safe_edit_or_send(
-        update.callback_query,
-        "❌ Dibatalkan. Tiada debit dibuat.",
-    )
+    chat = getattr(update, "effective_chat", None)
+    if flow is None or user is None or not chat or chat.type != "private" or chat.id != user.id:
+        await update.callback_query.answer("Preview tidak tersedia.", show_alert=True)
+        return
+    try:
+        result = await asyncio.to_thread(flow.cancel, user.id, ident)
+        if result.get("state") != "cancelled":
+            raise RuntimeError("unconfirmed cancellation")
+    except Exception:
+        await _safe_edit_or_send(update.callback_query,
+            "⚠️ Pembatalan belum disahkan. Tiada generation diaktifkan. Cuba semak tiket yang sama.")
+        return
+    await _safe_edit_or_send(update.callback_query, "❌ Preview dibatalkan. Tiada debit dibuat.")
 
 
 def _berry_credits_label(amount_myr: Decimal, *, signed: bool = False) -> str:
@@ -4244,6 +4223,9 @@ def _ai_video_back_button(callback: str) -> InlineKeyboardMarkup:
 
 async def show_ai_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Admin-only AI Studio hub, with clear sections and a preview balance."""
+    from studio_telegram import menu as pilot_menu
+    if await pilot_menu(update, context):
+        return
     sender = (update.callback_query.edit_message_text if update.callback_query
               else update.message.reply_text)
     if not _ai_video_is_admin(update):
@@ -5102,6 +5084,12 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # A user who navigates away cannot accidentally send profile data to a
     # different checkout; only Netflix's own Back controls preserve this stage.
     context.user_data.pop("canva_edu_email_flow", None)
+    if not data.startswith("studio_pilot:"):
+        context.user_data.pop("berry_studio_prompt", None)
+    if data != "ai_image_prompt":
+        context.user_data.pop("ai_image_flow", None)
+    if not data.startswith("ai_quote_ratio:"):
+        context.user_data.pop("ai_quote_flow", None)
     if not data.startswith("netflix_back:"):
         context.user_data.pop("netflix_profile_flow", None)
 
@@ -5119,6 +5107,9 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer("Checkout belum aktif. Tiada bayaran diterima.", show_alert=True)
         elif data.startswith("ai_studio:"):
             await show_ai_studio_section(update, context, data.split(":", 1)[1])
+        elif data.startswith("studio_pilot:"):
+            from studio_telegram import callback as studio_pilot_callback
+            await studio_pilot_callback(update, context, data)
         elif data == "ai_image_prompt":
             await _ai_image_prompt(update, context)
         elif data == "ai_quote_menu":
@@ -5488,6 +5479,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         log.info("[MESSAGE] text=[NETFLIX_PROFILE_INPUT_REDACTED]")
     elif context.user_data.get("canva_edu_email_flow"):
         log.info("[MESSAGE] text=[CANVA_EDU_EMAIL_REDACTED]")
+    elif any(context.user_data.get(k) for k in ("ai_image_flow", "ai_video_flow", "ai_quote_flow", "berry_studio_prompt")):
+        log.info("[MESSAGE] text=[AI_PROMPT_REDACTED]")
     else:
         log.info(f"[MESSAGE] text={text!r}")
     log.info(f"[MESSAGE] user_id={user_id}")
@@ -5498,6 +5491,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await _handle_netflix_profile_text(update, context, text):
         return
     if await _handle_canva_edu_email_text(update, context, text):
+        return
+
+    from studio_telegram import prompt as pilot_prompt
+    if await pilot_prompt(update, context):
         return
 
     # ── Gated AI Image prompt stage (disabled unless explicitly enabled) ──────
@@ -7278,6 +7275,9 @@ async def _ai_quote_prompt_text(update: Update, context: ContextTypes.DEFAULT_TY
         # Clear stale stage when admin access or feature flag was revoked.
         context.user_data.pop("ai_quote_flow", None)
         return True
+    if (getattr(update.message, "text", "") or "").strip() == "🏠 Home" or context.user_data.get("pending_receipt"):
+        context.user_data.pop("ai_quote_flow", None)
+        return False
     if stage.get("stage") == "preview_prompt":
         # Consume the preview prompt locally: NEVER invoke pricing, store or fal.
         context.user_data.pop("ai_quote_flow", None)
@@ -7461,6 +7461,12 @@ def build_app() -> Application:
     app.add_handler(MessageHandler(filters.Document.ALL, _turnitin_document_router))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message)); log.info("[HANDLERS] message handler registered")
     app.add_error_handler(on_error)
+    # Owner-only paid Studio pilot using a dedicated staging wallet and budget.
+    try:
+        from studio_telegram import install as install_studio_pilot
+        install_studio_pilot(app, _get_env, ADMIN_ID, BOT_TOKEN)
+    except Exception as exc:
+        log.warning("[AI_STUDIO] pilot not installed: %s", type(exc).__name__)
     # ── Controlled AI Video flow (disabled unless explicitly configured) ─────
     try:
         _install_video_flow(app)

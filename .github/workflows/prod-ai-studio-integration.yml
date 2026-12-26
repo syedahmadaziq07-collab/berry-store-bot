@@ -5,6 +5,10 @@ on:
     paths:
       - 'bot.py'
       - 'telegram_image_flow.py'
+      - 'ai_image_consent_store.py'
+      - 'studio_runtime.py'
+      - 'studio_telegram.py'
+      - 'tests/test_studio_runtime.py'
       - 'telegram_image_delivery.py'
       - 'telegram_image_offer_builder.py'
       - 'staging_job_worker.py'
@@ -18,6 +22,10 @@ on:
     paths:
       - 'bot.py'
       - 'telegram_image_flow.py'
+      - 'ai_image_consent_store.py'
+      - 'studio_runtime.py'
+      - 'studio_telegram.py'
+      - 'tests/test_studio_runtime.py'
       - 'telegram_image_delivery.py'
       - 'telegram_image_offer_builder.py'
       - 'staging_job_worker.py'
@@ -44,3 +52,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -p test_telegram_image_flow.py -v
           python -m unittest discover -s tests -p test_telegram_image_delivery.py -v
+      - name: Shared AI Studio runtime pilot
+        run: |
+          python -m unittest discover -s tests -p test_studio_runtime.py -v
+          python -m unittest discover -s tests -p test_video_myr_worker.py -v

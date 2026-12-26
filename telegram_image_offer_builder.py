@@ -17,6 +17,29 @@ ALLOWED_ASPECTS = ("1:1", "16:9", "9:16", "4:3", "3:4")
 MIN_PROMPT, MAX_PROMPT = 1, 1500
 MAX_COUNT = 4
 MAX_EXPIRY_SECONDS = 900
+FLUX_ENDPOINT = "fal-ai/flux/schnell"
+# Live fal schema: FLUX accepts image_size, not aspect_ratio. Fixed dimensions
+# preserve a reviewed size for each ratio; never accept caller-supplied pixels.
+FLUX_SIZES = {"1:1": (1024, 1024), "16:9": (1024, 576),
+              "9:16": (576, 1024), "4:3": (1024, 768), "3:4": (768, 1024)}
+
+
+def flux_image_arguments(prompt, aspect, count):
+    if not isinstance(prompt, str) or not MIN_PROMPT <= len(prompt.strip()) <= MAX_PROMPT:
+        raise JobError("Prompt tidak sah")
+    if aspect not in FLUX_SIZES or type(count) is not int or not 1 <= count <= MAX_COUNT:
+        raise JobError("Tetapan imej tidak sah")
+    width, height = FLUX_SIZES[aspect]
+    return {"prompt": prompt.strip(), "image_size": {"width": width, "height": height},
+            "num_images": count, "num_inference_steps": 4, "enable_safety_checker": True,
+            "output_format": "jpeg", "sync_mode": False}
+
+
+def flux_billing_units(arguments):
+    # Conservative whole-megapixel ceiling per image (the provider estimate
+    # may round differently; this is a planning bound, not a billing promise).
+    size = arguments["image_size"]
+    return ((size["width"] * size["height"] + 999999) // 1000000) * arguments["num_images"]
 
 
 class VerifiedImageOfferBuilder:
@@ -43,6 +66,8 @@ class VerifiedImageOfferBuilder:
                     entry["cost_reference"]).payload()
             except (KeyError, TypeError, JobError) as exc:
                 raise JobError("Invalid catalog entry") from exc
+            if quote["provider_model_id"] != FLUX_ENDPOINT:
+                raise JobError("Image endpoint schema not reviewed")
             aspects = entry.get("allowed_aspects", ALLOWED_ASPECTS)
             if (not isinstance(aspects, (list, tuple)) or not aspects
                     or any(a not in ALLOWED_ASPECTS for a in aspects)):
@@ -82,8 +107,7 @@ class VerifiedImageOfferBuilder:
         quote = JobQuote("image", base["provider_model_id"], base["mapping_revision"],
                          total_credits, total_debit, total_cost,
                          base["cost_reference"])
-        arguments = {"prompt": prompt.strip(), "aspect_ratio": aspect,
-                     "num_images": count}
+        arguments = flux_image_arguments(prompt, aspect, count)
         return VerifiedImageOffer(
             entry["label"], f'{entry["settings_label"]} {aspect} x{count}', quote,
             arguments, int(self._now()) + expiry_seconds)

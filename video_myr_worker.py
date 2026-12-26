@@ -35,7 +35,7 @@ class JobQuote:
 
     def payload(self):
         from fal_provider import FalProvider
-        if self.tool_key != "video":
+        if self.tool_key not in ("video", "image"):
             raise JobError("Unsupported tool")
         FalProvider._model(self.provider_model_id)
         for value in (self.mapping_revision, self.credits, self.debit_cents, self.all_in_cost_cents):
@@ -266,7 +266,7 @@ class MyrVideoWorker:
             request_id = bound.provider_request_id
             recovery = queue_urls(q["provider_model_id"], request_id,
                                   post_response["status_url"], post_response["response_url"])
-            return self.store.action(job_id, "queued", recovery)
+            return self.store.action(job_id, "queued", dict(recovery, submission_tags=tags))
         except Exception:
             # Even a failure recording the successful HTTP response is ambiguous.
             # Persisted 'submission_unknown' (written before the POST) blocks replay.

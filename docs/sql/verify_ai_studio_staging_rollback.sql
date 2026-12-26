@@ -1,0 +1,71 @@
+-- STAGING ONLY. Synthetic transaction, no Telegram/fal request, no real payment.
+-- Run solely in isolated berry-ai-staging project. All rows are rolled back.
+BEGIN;
+SELECT set_config('request.jwt.claims','{"role":"service_role"}',true);
+SELECT set_config('request.jwt.claim.role','service_role',true);
+DO $$
+DECLARE t uuid:=gen_random_uuid(); u bigint:=900000088; b uuid:=gen_random_uuid();
+ k uuid:=gen_random_uuid(); orderid text:='BT'||upper(substr(replace(gen_random_uuid()::text,'-',''),1,24));
+ secondid text:='BT'||upper(substr(replace(gen_random_uuid()::text,'-',''),1,24));
+ ticket uuid; p jsonb; r jsonb; j jsonb; tags jsonb; q jsonb; args jsonb; model text;
+ kind text; req text; root text; wallet numeric; cnt integer; rejected boolean;
+BEGIN
+ INSERT INTO public.tenants(id) VALUES(t);
+ r:=public.berry_create_topup_order(t,u,'starter',k,orderid,'synthetic');
+ IF r->>'created'<>'true' THEN RAISE EXCEPTION 'first checkout failed'; END IF;
+ r:=public.berry_create_topup_order(t,u,'starter',k,orderid,'synthetic');
+ IF r->>'replayed'<>'true' THEN RAISE EXCEPTION 'same checkout did not replay'; END IF;
+ r:=public.berry_create_topup_order(t,u,'starter',gen_random_uuid(),secondid,'synthetic');
+ IF r->>'created'<>'false' OR r->'order'->>'id'<>orderid THEN RAISE EXCEPTION 'another active checkout created'; END IF;
+ UPDATE public.orders SET status='waiting_approval',receipt_file_id='SYNTHETIC-TEST-NOT-PAYMENT' WHERE tenant_id=t AND id=orderid;
+ r:=public.berry_approve_topup_order(t,orderid,900000099);
+ r:=public.berry_approve_topup_order(t,orderid,900000099);
+ SELECT balance INTO wallet FROM public.ai_wallets WHERE tenant_id=t AND user_id=u;
+ IF wallet<>5 OR r->>'already_completed'<>'true' THEN RAISE EXCEPTION 'topup credited incorrectly'; END IF;
+ INSERT INTO berry_private.ai_video_test_budgets(tenant_id,budget_id,test_user_id,max_cost_cents,max_generations,expires_at)
+ VALUES(t,b,u,200,2,now()+interval '10 minutes');
+ FOREACH kind IN ARRAY ARRAY['video','image'] LOOP
+  ticket:=gen_random_uuid();
+  IF kind='video' THEN model:='minimax/h3-max-turbo/text-to-video'; args:=jsonb_build_object('prompt','synthetic','duration',10,'resolution','480P','enable_safety_checker',true,'generate_audio',false);
+  ELSE model:='fal-ai/flux/schnell'; args:=jsonb_build_object('prompt','synthetic','image_size',jsonb_build_object('width',1024,'height',1024),'num_images',1,'enable_safety_checker',true); END IF;
+  q:=jsonb_build_object('tool_key',kind,'provider_model_id',model,'mapping_revision',1,'credits',2500,'debit_cents',200,'all_in_cost_cents',100,'cost_reference','synthetic test, not live price');
+  p:=jsonb_build_object('user_id',u,'request_hash',repeat('a',64),'quote',q,'arguments',args,'expires_at',now()+interval '5 minutes');
+  r:=public.berry_video_checkout(t,u,ticket,'prepare',p);
+  r:=public.berry_video_checkout(t,u,ticket,'prepare',p);
+  IF r->>'state'<>'pending' THEN RAISE EXCEPTION 'invalid preview'; END IF;
+  rejected:=false;
+  BEGIN PERFORM public.berry_video_checkout(t,u+1,ticket,'confirm'); EXCEPTION WHEN raise_exception THEN rejected:=true; END;
+  IF NOT rejected THEN RAISE EXCEPTION 'foreign customer checkout accepted'; END IF;
+  r:=public.berry_video_checkout(t,u,ticket,'confirm');
+  r:=public.berry_video_checkout(t,u,ticket,'confirm');
+  IF r->'job'->>'state'<>'reserved' THEN RAISE EXCEPTION 'confirm did not reserve'; END IF;
+  j:=public.berry_video_job(t,ticket,'claim_submit',jsonb_build_object('budget_id',b)); tags:=j->'submission_tags';
+  IF j->>'claimed'<>'true' THEN RAISE EXCEPTION 'budget claim failed'; END IF;
+  j:=public.berry_video_job(t,ticket,'submission_unknown');
+  j:=public.berry_video_job(t,ticket,'claim_submit',jsonb_build_object('budget_id',b));
+  IF j->>'claimed'<>'false' THEN RAISE EXCEPTION 'duplicate provider submit claim'; END IF;
+  req:='synthetic_'||kind; root:='https://queue.fal.run/'||split_part(model,'/',1)||'/'||split_part(model,'/',2)||'/requests/'||req;
+  rejected:=false;
+  BEGIN PERFORM public.berry_video_job(t,ticket,'queued',jsonb_build_object('provider_request_id',req,'queue_status_url',root||'/status','queue_result_url',root,'submission_tags','{}'::jsonb)); EXCEPTION WHEN raise_exception THEN rejected:=true; END;
+  IF NOT rejected THEN RAISE EXCEPTION 'unbound response accepted'; END IF;
+  j:=public.berry_video_job(t,ticket,'queued',jsonb_build_object('provider_request_id',req,'queue_status_url',root||'/status','queue_result_url',root,'submission_tags',tags));
+  IF j->>'state'<>'queued' THEN RAISE EXCEPTION 'known response not recorded'; END IF;
+  j:=public.berry_video_job(t,ticket,'succeed',jsonb_build_object('provider_request_id',req,'result_url','https://example.fal.media/synthetic'));
+  j:=public.berry_video_job(t,ticket,'claim_delivery');
+  IF j->>'claimed'<>'true' THEN RAISE EXCEPTION 'delivery claim failed'; END IF;
+  j:=public.berry_video_job(t,ticket,'claim_delivery');
+  IF j->>'claimed'<>'false' THEN RAISE EXCEPTION 'duplicate delivery claim'; END IF;
+  j:=public.berry_video_job(t,ticket,'delivered',jsonb_build_object('delivery_id','12345'));
+  IF j->>'state'<>'delivered' THEN RAISE EXCEPTION 'completion failed'; END IF;
+ END LOOP;
+ SELECT balance INTO wallet FROM public.ai_wallets WHERE tenant_id=t AND user_id=u;
+ SELECT count(*) INTO cnt FROM public.ai_wallet_transactions WHERE tenant_id=t AND user_id=u;
+ IF wallet<>1 OR cnt<>3 THEN RAISE EXCEPTION 'wallet mismatch or duplicate debit'; END IF;
+ ticket:=gen_random_uuid();
+ r:=public.berry_video_checkout(t,u,ticket,'prepare',p);
+ r:=public.berry_video_checkout(t,u,ticket,'cancel');
+ IF r->>'state'<>'cancelled' THEN RAISE EXCEPTION 'cancel failed'; END IF;
+ IF has_function_privilege('anon','public.berry_video_job(uuid,uuid,text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'public execute'; END IF;
+END $$;
+SELECT 'PASS: topup replay, approval, video and image reserve/queue/deliver, wallet exact, owner check, duplicate claims, cancellation; synthetic only' AS result;
+ROLLBACK;
