@@ -261,8 +261,8 @@ async def accept_photo(update,context):
         f=await context.bot.get_file(photo.file_id)
         raw=await f.download_as_bytearray()
         from time import monotonic
-        last=context.user_data.get('studio_last_upload',0)
-        if monotonic()-last<30: raise JobError('Wait before another upload')
+        last=context.user_data.get('studio_last_upload')
+        if last is not None and monotonic()-last<30: raise JobError('Wait before another upload')
         context.user_data['studio_last_upload']=monotonic()
         source=await asyncio.to_thread(upload_photo,flow.worker.store,raw)
         state.update(stage='text',source=source)
@@ -303,8 +303,8 @@ async def callback(update,context,data):
                 await send(update,'Pilih bahagian klip 5 saat.',[[('0–5s','studio_pilot:clip0:'+pieces[2]),('5–10s','studio_pilot:clip5:'+pieces[2])],BACK])
                 return
             from time import monotonic
-            last=context.user_data.get('studio_last_clip',0)
-            if monotonic()-last<60: await send(update,'Tunggu sebelum buat klip seterusnya.',[BACK]);return
+            last=context.user_data.get('studio_last_clip')
+            if last is not None and monotonic()-last<60: await send(update,'Tunggu sebelum buat klip seterusnya.',[BACK]);return
             context.user_data['studio_last_clip']=monotonic()
             from studio_clip import clip
             from io import BytesIO
