@@ -31,7 +31,7 @@ import httpx
 
 PRICING_ORIGIN = "https://api.fal.ai"
 PRICING_PATH = "/v1/models/pricing"
-KNOWN_UNITS = {"image", "images", "megapixel", "megapixels", "video_second", "second", "seconds", "video", "videos", "request", "requests"}
+KNOWN_UNITS = {"image", "images", "megapixel", "megapixels", "video_second", "second", "seconds", "video", "videos", "request", "requests", "1000 characters", "1,000 characters"}
 
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_./-]*$")
 

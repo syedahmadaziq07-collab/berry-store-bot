@@ -35,7 +35,7 @@ class JobQuote:
 
     def payload(self):
         from fal_provider import FalProvider
-        if self.tool_key not in ("video", "image"):
+        if self.tool_key not in ("video", "image", "i2v", "transform", "voice", "enhance", "storyboard"):
             raise JobError("Unsupported tool")
         FalProvider._model(self.provider_model_id)
         for value in (self.mapping_revision, self.credits, self.debit_cents, self.all_in_cost_cents):
@@ -319,10 +319,12 @@ class MyrVideoWorker:
             if status.get("status") != "COMPLETED":
                 raise JobError("Unexpected provider status")
             result = self.provider.result(recovery["queue_result_url"])
-            if job["quote"]["tool_key"] == "image":
+            if job["quote"]["tool_key"] in ("image", "transform", "storyboard"):
                 if len(result["images"]) != 1:
                     raise JobError("Unexpected number of output images")
                 url = result["images"][0]["url"]
+            elif job["quote"]["tool_key"] == "voice":
+                url = result["audio"]["url"]
             else:
                 url = result["video"]["url"]
             return self.provider_succeeded(job_id, job["provider_request_id"], url)

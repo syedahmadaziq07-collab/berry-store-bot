@@ -263,3 +263,51 @@ class LegacyStudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(callbacks(args.kwargs['reply_markup']), EXPECTED)
         self.assertIn('Admin preview', args.args[0])
         self.assert_no_charge()
+
+class ExtendedUITests(unittest.IsolatedAsyncioTestCase):
+    """New feature-specific fixtures, reusing legacy harness helpers."""
+    section=LegacyStudioTests.section
+    last=LegacyStudioTests.last
+    assert_no_charge=LegacyStudioTests.assert_no_charge
+    def setUp(self):
+        LegacyStudioTests.setUp(self)
+        self.flow.builder.extended=True
+        from studio_extended_offers import I2V,TRANSFORM,VOICE,ENHANCE
+        prices={'fal-ai/flux/schnell':(.003,'megapixels'),'minimax/h3-max-turbo/text-to-video':(.025,'seconds'),
+                I2V:(.025,'seconds'),TRANSFORM:(.04,'images'),VOICE:(.06,'1000 characters'),ENHANCE:(.0072,'seconds')}
+        self.pricing.exact_price.side_effect=prices.__getitem__
+        self.store.money=Decimal('50')
+    # Legacy assertions are executed by the parent class with extended=False.
+    # Test a photo journey without Telegram, fal, or production database I/O.
+    async def test_photo_then_prompt_quote_no_debit(self):
+        await self.section('image_to_video')
+        self.assertIn('MiniMax',self.last().args[0])
+        await ui.callback(self.update,self.ctx,'studio_pilot:i2v:source')
+        self.assertEqual(self.ctx.user_data['berry_studio_prompt']['stage'],'photo')
+        self.update.message.photo=[NS(file_size=10,file_id='fixture')]
+        f=NS(download_as_bytearray=AsyncMock(return_value=b'\xff\xd8hello\xff\xd9'))
+        self.ctx.bot=NS(get_file=AsyncMock(return_value=f))
+        from unittest.mock import patch
+        signed="https://gtqthdxltczovkiuoyyr.supabase.co/storage/v1/object/sign/berry-studio-inputs/"+self.store.tenant_id+"/"+str(uuid4())+".jpg?token=fixture"
+        with patch.object(ui,"upload_photo",return_value=signed):
+            self.assertTrue(await ui.accept_photo(self.update,self.ctx))
+        self.update.message.text='Animate slowly'
+        self.assertTrue(await ui.prompt(self.update,self.ctx))
+        t=next(iter(self.store.tickets.values()))
+        self.assertEqual(t['payload']['quote']['tool_key'],'i2v')
+        self.assertEqual(t['payload']['arguments']['image_url'],signed)
+        self.assert_no_charge()
+    async def test_receipt_never_photo_source(self):
+        await ui.callback(self.update,self.ctx,'studio_pilot:transform:1:1')
+        self.ctx.user_data['pending_receipt']='BTfixture'
+        self.assertFalse(await ui.accept_photo(self.update,self.ctx))
+        self.assert_no_charge()
+    async def test_voice_and_storyboard_routes(self):
+        for kind,ratio in [('voice','Malay'),('storyboard','1:1')]:
+            await self.section(kind)
+            self.assertIn('Mula',self.last().kwargs['reply_markup'].inline_keyboard[0][0].text)
+            await ui.callback(self.update,self.ctx,f'studio_pilot:{kind}:{ratio}')
+            self.update.update_id+=1
+            self.assertTrue(await ui.prompt(self.update,self.ctx))
+        self.assertEqual({x['payload']['quote']['tool_key'] for x in self.store.tickets.values()},{'voice','storyboard'})
+        self.assert_no_charge()
