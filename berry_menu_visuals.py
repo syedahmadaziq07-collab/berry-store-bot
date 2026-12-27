@@ -115,7 +115,8 @@ def shop_footer(text: str) -> str:
     )
 
 
-def ai_studio_message(*, balance: str, wallet_status: str) -> str:
+def ai_studio_message(*, balance: str, wallet_status: str,
+                      footer: str = "Admin preview — tiada paid generation atau caj.") -> str:
     return (
         f"{icon('SPARKLE', '✨')} <b>BERRY AI STUDIO</b> "
         f"{icon('SPARKLE', '✨')}\n"
@@ -125,5 +126,5 @@ def ai_studio_message(*, balance: str, wallet_status: str) -> str:
         f"{icon('WALLET', '💰')} <b>Your Balance:</b> {escape(str(balance))}\n"
         f"{escape(str(wallet_status))}"
         "Pilih studio yang kau nak explore 👇\n\n"
-        "🔒 <i>Admin preview — tiada paid generation atau caj.</i>"
+        f"🔒 <i>{escape(str(footer))}</i>"
     )
