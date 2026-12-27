@@ -7545,6 +7545,9 @@ def build_app() -> Application:
         from studio_telegram import install as install_studio_pilot
         studio = install_studio_pilot(app, _get_env, ADMIN_ID, BOT_TOKEN)
         _STUDIO_CUSTOMER_READY = bool(studio and studio.customer_mode and not studio.owner_only)
+        if _STUDIO_CUSTOMER_READY:
+            from studio_owner_verify import command as studio_verify_command
+            app.add_handler(CommandHandler("studioverify", studio_verify_command))
     except Exception as exc:
         log.warning("[AI_STUDIO] pilot not installed: %s", type(exc).__name__)
     # ── Controlled AI Video flow (disabled unless explicitly configured) ─────
