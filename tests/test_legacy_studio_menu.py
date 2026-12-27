@@ -8,7 +8,15 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+# The admin-only CI environment intentionally has no Telegram SDK (and uses a
+# different httpx pin). The dedicated production Studio workflow installs the
+# SDK and executes every test below.
+try:
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+except ModuleNotFoundError as exc:
+    if exc.name != 'telegram':
+        raise
+    raise unittest.SkipTest('Telegram SDK required; covered by prod AI Studio integration CI') from exc
 from ai_pricing_engine import FXRate, OperationalCosts
 from studio_runtime import StudioController, StudioOfferBuilder
 from video_myr_worker import MyrVideoWorker
