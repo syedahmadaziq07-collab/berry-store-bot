@@ -335,7 +335,7 @@ async def callback(update,context,data):
     if len(pieces)==2 and pieces[1] in RATIOS:
         kind=pieces[1];ratios=RATIOS[kind]
         await send(update,'Pilih nisbah '+kind+':',[[ (ratio,f'studio_pilot:{kind}:{ratio}') ] for ratio in ratios]+[[('⬅️ Studio','ai_video')]])
-    elif len(pieces)==4 and pieces[1] in RATIOS:
+    elif len(pieces) in (3,4) and pieces[1] in RATIOS:
         kind=pieces[1];ratio=':'.join(pieces[2:])
         if ratio not in RATIOS[kind]:
             await send(update,'⚠️ Nisbah tidak disokong. Tiada debit.',[BACK]);return
