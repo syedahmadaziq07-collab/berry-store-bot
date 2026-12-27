@@ -9,28 +9,35 @@ from ai_pricing_engine import effective_fx, validate_operational_costs, price_pr
 from ai_product_catalog import MINIMAX_TURBO_VIDEO
 from fal_pricing import Decimal_price, PricingUnavailable
 from telegram_image_offer_builder import FLUX_ENDPOINT, flux_image_arguments, flux_billing_units
-from video_myr_worker import JobError, JobQuote, request_hash, telegram_job_id
+from video_myr_worker import JobError, JobQuote, request_hash, telegram_job_id, trusted_result_url
+import studio_extended_offers as extended_offers
 
 
 class MediaDelivery:
-    def __init__(self, image, video):
-        self.image, self.video = image, video
+    def __init__(self, image, video, audio=None):
+        self.image, self.video, self.audio = image, video, audio
 
     def send(self, user, kind, url):
-        if kind not in ('image','video'):
-            raise JobError('Unsupported media kind')
-        return (self.image if kind == 'image' else self.video).send(user, kind, url)
+        if kind in extended_offers.IMAGE_KINDS: return self.image.send(user,'image',url)
+        if kind in extended_offers.VIDEO_KINDS: return self.video.send(user,'video',url)
+        if kind=='voice' and self.audio: return self.audio.send(user,'voice',url)
+        raise JobError('Unsupported media kind')
 
 
 class StudioOfferBuilder:
-    def __init__(self, pricing, fx_provider, operational):
+    def __init__(self, pricing, fx_provider, operational, *, extended=False):
         self.pricing, self.fx_provider, self.operational = pricing, fx_provider, operational
         validate_operational_costs(operational)
+        self.extended=extended is True
 
-    def __call__(self, kind, prompt, ratio):
+    def __call__(self, kind, prompt, ratio, source=None):
         if not isinstance(prompt,str) or not 1 <= len(prompt.strip()) <= 1500:
             raise JobError('Prompt must contain 1–1500 characters')
         prompt = prompt.strip(); now = int(time()); fx = self.fx_provider()
+        if kind in extended_offers.KINDS:
+            if not self.extended: raise JobError('Extended offers disabled')
+            return extended_offers.quote(self,kind,prompt,ratio,source,now,fx)
+        if source is not None: raise JobError('Unsupported source')
         if kind == 'video':
             if ratio not in ('16:9','9:16'):
                 raise JobError('Unsupported video ratio')
@@ -95,6 +102,10 @@ class StudioController:
                 # FLUX ratios; video duration/resolution do not vary by ratio.
                 for kind,ratio in (('image','1:1'),('video','16:9')):
                     costs[kind]=self.builder(kind,'Read-only configuration check',ratio)[0]['all_in_cost_cents']
+                if self.builder.extended:
+                    for kind in extended_offers.KINDS:
+                        try: costs[kind]=extended_offers.probe(self.builder,kind)
+                        except Exception: continue  # one optional model must not disable base offers
                 self.worker.store.balance(self.owner_id)
                 self._probe_costs=costs
                 self._probe_at=now
@@ -105,10 +116,16 @@ class StudioController:
         with self._lock:
             modes=self.available_modes(force=True)
             return modes,dict(self._probe_costs or {})
-    def prepare(self,user,update_id,kind,prompt,ratio):
+    def prepare(self,user,update_id,kind,prompt,ratio,source=None,source_ticket=None):
         self.authorize(user)
         with self._lock:
-            q,args,label,expiry=self.builder(kind,prompt,ratio)
+            if kind == "enhance":
+                if not source_ticket: raise JobError("Select your own Studio video")
+                job=self.status(user,source_ticket).get("job") or {}
+                if job.get("state")!="delivered" or job.get("quote",{}).get("tool_key") not in ("video","i2v") or job.get("arguments",{}).get("duration")!=10:
+                    raise JobError("Select a delivered 10-second Studio video")
+                source=trusted_result_url(job.get("result_url"))
+            q,args,label,expiry=self.builder(kind,prompt,ratio,source)
             if self.customer_mode and self.remaining() < q['all_in_cost_cents']:
                 raise JobError('Studio capacity unavailable')
             if self.worker.store.balance(user)*100 < q['debit_cents']:
@@ -117,10 +134,12 @@ class StudioController:
             payload={'user_id':user,'quote':q,'arguments':args,'request_hash':request_hash(user,q,args),
                      'expires_at':datetime.fromtimestamp(expiry,timezone.utc).isoformat(),
                      'label':label,'prompt':prompt.strip(),'ratio':ratio}
+            if source is not None: payload['source']=source
+            if source_ticket is not None: payload['source_ticket']=str(UUID(source_ticket))
             return self.worker.store.checkout(user,ticket,'prepare',payload)
 
     def _bind(self,user,payload):
-        q,args,_,expiry=self.builder(payload['quote']['tool_key'],payload['prompt'],payload['ratio'])
+        q,args,_,expiry=self.builder(payload['quote']['tool_key'],payload['prompt'],payload['ratio'],payload.get('source'))
         h=request_hash(user,q,args)
         if q!=payload['quote'] or args!=payload['arguments'] or h!=payload['request_hash']:
             raise JobError('Price or settings changed; request a new quote')

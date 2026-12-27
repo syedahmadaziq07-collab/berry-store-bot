@@ -1558,6 +1558,7 @@ async def _force_join_message_guard(update: Update, context: ContextTypes.DEFAUL
 # ─── /start ───────────────────────────────────────────────────────────────────
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.pop("berry_studio_prompt", None)
     context.user_data.pop("ai_video_flow", None)
     context.user_data.pop("canva_edu_email_flow", None)
     context.user_data.pop("netflix_profile_flow", None)
@@ -1572,7 +1573,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Mandatory at /start, before any welcome, menu or deep-link action.
     if not await _check_membership_for_update(update, context):
         payload = context.args[0] if getattr(context, "args", None) else ""
-        if payload in ("browse_shop", "ai_studio", "turnitin", "support"):
+        if payload in ("browse_shop", "ai_studio", "turnitin", "support") or re.fullmatch(r"ref_[0-9]{1,18}",payload):
             context.user_data["force_join_pending_start"] = payload
         await _send_join_message(update)
         return
@@ -1667,7 +1668,10 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Channel CTA deep links. Route LAST so the selected screen is the
         # bottom-most reply instead of the generic /start advertisement.
         start_payload = context.args[0] if getattr(context, "args", None) else ""
-        if start_payload == "browse_shop":
+        if re.fullmatch(r"ref_[0-9]{1,18}",start_payload) and is_new_user:
+            await _record_studio_referral(update,context,start_payload)
+            await show_ai_video(update,context)
+        elif start_payload == "browse_shop":
             await show_shop(update, context)
         elif start_payload == "ai_studio":
             await show_ai_video(update, context)
@@ -2934,6 +2938,10 @@ async def handle_paid(update: Update, context: ContextTypes.DEFAULT_TYPE, order_
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await _block_if_expired(update, context):
         return
+    if not context.user_data.get("pending_receipt"):
+        from studio_telegram import accept_photo as studio_photo
+        if await studio_photo(update, context):
+            return
     if await accept_ai_video_photo(update, context):
         return
     order_id = context.user_data.get("pending_receipt")
@@ -3932,6 +3940,17 @@ async def _turnitin_tick(context):
     flow = _turnitin_service(context)
     if flow is not None:
         await flow.tick(context)
+
+
+async def _record_studio_referral(update,context,payload):
+    from studio_telegram import available
+    from studio_community import community
+    try:
+        studio=available(update,context)
+        if studio and studio.customer_mode and studio.builder.extended:
+            await asyncio.to_thread(community,studio.worker.store,update.effective_user.id,"refer",payload[4:])
+    except Exception:
+        log.warning("[STUDIO] referral unavailable")
 
 
 async def show_referral(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -5073,6 +5092,16 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _turnitin_callback(update, context, "turnitin")
         elif pending == "support":
             await cmd_support_menu(update, context)
+        elif re.fullmatch(r"ref_[0-9]{1,18}",pending):
+            try:
+                def register_ref_customer():
+                    user=update.effective_user
+                    existed=bool(sb_admin_get("users",f"select=id&id=eq.{user.id}&limit=1"))
+                    return not existed and _register_checkout_customer(user)
+                if await _run_supabase("studio.referral_registration",register_ref_customer,attempts=1):
+                    await _record_studio_referral(update,context,pending)
+            except Exception: log.warning("[STUDIO] referral registration unavailable")
+            await show_ai_video(update,context)
         else:
             await show_home(update, context)
         return
