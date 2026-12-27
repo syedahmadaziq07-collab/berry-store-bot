@@ -71,51 +71,120 @@ async def send(update,text,rows):
     else: await update.message.reply_text(text,reply_markup=markup(rows))
 
 
-async def menu(update,context):
-    flow=available(update,context)
-    if not flow: return False
-    context.user_data.pop('berry_studio_prompt',None)
-    try:
-        balance=await asyncio.to_thread(flow.worker.store.balance,update.effective_user.id)
-        label=f'{balance*1250:,.2f}'.rstrip('0').rstrip('.')
-    except Exception: label='Tidak tersedia'
-    rows=[[('🖼️ AI Image · FLUX','studio_pilot:image'),('🎬 AI Video · MiniMax 10s','studio_pilot:video')]]
-    if flow.customer_mode:
-        try: modes=await asyncio.to_thread(flow.available_modes)
-        except Exception: modes=()
-        ready=bool(modes)
-        heading='🍓 BERRY AI STUDIO — UJIAN PEMILIK PRODUCTION' if flow.owner_only else '🍓 BERRY AI STUDIO'
-        if ready:
-            options={'image':('🖼️ AI Image · FLUX','studio_pilot:image'),'video':('🎬 AI Video · MiniMax 10s','studio_pilot:video')}
-            rows=[[options[k] for k in modes]]
-            rows.append([('💳 Top Up Berry Credits','ai_studio:topup'),('💰 Wallet / History','ai_studio:wallet')])
-            intro='Baki: '+label+' Berry Credits\nPilih generation yang tersedia. Harga ditunjukkan sebelum anda sahkan.'
-            if len(modes)<2: intro+='\nSesetengah generation dijeda kerana had kapasiti.'
-        else:
-            rows=[[('💰 Wallet / History','ai_studio:wallet')]]
-            intro='Baki: '+label+' Berry Credits\nGeneration baharu dijeda buat sementara. Job sedia ada tetap diproses.'
+BACK = [('⬅️ Back to AI Studio', 'ai_video')]
+RATIOS = {'image': ('1:1', '16:9', '9:16'), 'video': ('16:9', '9:16')}
 
+
+async def _modes(flow):
+    # Read-only probe. Fail closed when pricing/FX or budget is unavailable.
+    try:
+        return await asyncio.to_thread(flow.available_modes)
+    except Exception:
+        return ()
+
+
+async def _balance_label(flow, user_id):
+    try:
+        balance = Decimal(str(await asyncio.to_thread(flow.worker.store.balance, user_id)))
+        if not balance.is_finite() or balance < 0:
+            raise ValueError('Invalid balance')
+        return f'{balance * 1250:,.2f}'.rstrip('0').rstrip('.') + ' Berry Credits'
+    except Exception:
+        return 'Tidak tersedia'
+
+
+async def menu(update, context, keyboard):
+    """Render the original keyboard, without exposing any extra capability."""
+    flow = available(update, context)
+    if not flow:
+        return False
+    for key in ('berry_studio_prompt', 'ai_video_flow', 'ai_image_flow', 'ai_quote_flow'):
+        context.user_data.pop(key, None)
+    balance = await _balance_label(flow, update.effective_user.id)
+    modes = await _modes(flow)
+    scope = ('Wallet staging — ujian pemilik' if not flow.customer_mode else
+             'Wallet production — ujian pemilik' if flow.owner_only else 'Wallet Berry Credits')
+    mode_label = 'tersedia' if flow.customer_mode else 'mod ujian'
+    status = (f'{scope}\n'
+              f'🎬 Video: {mode_label if "video" in modes else "dijeda"}\n'
+              f'🖼️ Image: {mode_label if "image" in modes else "dijeda"}\n'
+              'Pilihan lain: tekan untuk lihat status.\n\n')
+    from berry_menu_visuals import ai_studio_message
+    text = ai_studio_message(balance=balance, wallet_status=status,
+                             footer='Harga sebelum Confirm. Tiada caj untuk membuka menu.')
+    q = update.callback_query
+    if q:
+        try:
+            await q.edit_message_text(text, reply_markup=keyboard, parse_mode='HTML')
+        except Exception:
+            await q.message.reply_text(text, reply_markup=keyboard, parse_mode='HTML')
     else:
-        heading='🍓 BERRY AI STUDIO — UJIAN PEMILIK'
-        intro='Baki staging: '+label+' Berry Credits\nPilih jenis generation. Tiada kaitan dengan baki pelanggan produksi.'
-    rows.append([('🏠 Home','home')])
-    await send(update,heading+'\n'+intro,rows)
+        await update.message.reply_text(text, reply_markup=keyboard, parse_mode='HTML')
     return True
+
+
+async def section(update, context, name, flow):
+    """Route supported legacy sections; leave informational pages to bot.py."""
+    if name in ('video', 'image'):
+        context.user_data.pop('berry_studio_prompt', None)
+        if context.user_data.get('pending_receipt'):
+            await send(update, 'Selesaikan resit pembayaran dahulu.', [BACK])
+            return True
+        ready = name in await _modes(flow)
+        if name == 'video':
+            title = '🎬 VIDEO STUDIO\n━━━━━━━━━━━━━━━━━━\nMiniMax Turbo · 10s · 480P · tanpa audio'
+            rows = [[('✍️ Teks → Video' + ('' if ready else ' · Dijeda'), 'studio_pilot:video')],
+                    [('📷 Gambar → Video · Belum tersedia', 'ai_studio:image_to_video')]]
+        else:
+            title = '🖼️ IMAGE STUDIO\n━━━━━━━━━━━━━━━━━━\nFLUX Schnell · 1 gambar'
+            rows = [[('✍️ Teks → Gambar' + ('' if ready else ' · Dijeda'), 'studio_pilot:image')]]
+        status = 'Pilih input. Harga disemak sebelum Confirm.' if ready else 'Generation dijeda; tiada caj.'
+        await send(update, title + '\n\n' + status, rows + [BACK])
+        return True
+    if name == 'image_to_video':
+        await send(update, '🚧 Gambar → Video belum disokong oleh runtime ini. Tiada caj.',
+                   [[('⬅️ Video Studio', 'ai_studio:video')], BACK])
+        return True
+    if name == 'wallet':
+        scope = 'Wallet Berry Credits' if flow.customer_mode else 'Wallet staging — ujian pemilik'
+        balance = await _balance_label(flow, update.effective_user.id)
+        rows = [[('📜 Transaction History', 'ai_studio:transactions')],
+                [('💳 Lihat Top Up Plans', 'ai_studio:topup')]]
+        await send(update, f'💰 MY WALLET\n{scope}\nYour Balance: {balance}', rows + [BACK])
+        return True
+    if name == 'transactions' and not flow.customer_mode:
+        await send(update, '🚧 Sejarah transaksi staging belum tersedia; wallet production tidak dibaca.', [BACK])
+        return True
+    if name == 'topup':
+        if not flow.customer_mode:
+            await send(update, '🔒 Wallet staging tidak menerima pembayaran sebenar.', [BACK])
+            return True
+        if not await _modes(flow):
+            await send(update, '⚠️ Top Up Studio dijeda sementara. Tiada bayaran diterima.', [BACK])
+            return True
+        # Existing production QR checkout owns its feature flags and approval.
+    return False
 
 
 async def callback(update,context,data):
     flow=available(update,context)
     if not flow:
         await update.callback_query.answer('AI Studio belum tersedia.',show_alert=True);return
+    context.user_data.pop('berry_studio_prompt', None)
     if context.user_data.get('pending_receipt'):
         await send(update,'Selesaikan resit pembayaran dahulu.',[[('🏠 Home','home')]]);return
     pieces=data.split(':')
-    if len(pieces)==2 and pieces[1] in ('image','video'):
-        kind=pieces[1];ratios=('1:1','16:9','9:16') if kind=='image' else ('16:9','9:16')
+    if len(pieces) >= 2 and pieces[1] in RATIOS:
+        if pieces[1] not in await _modes(flow):
+            await send(update, '⚠️ Generation dijeda. Tiada debit.', [BACK])
+            return
+    if len(pieces)==2 and pieces[1] in RATIOS:
+        kind=pieces[1];ratios=RATIOS[kind]
         await send(update,'Pilih nisbah '+kind+':',[[ (ratio,f'studio_pilot:{kind}:{ratio}') ] for ratio in ratios]+[[('⬅️ Studio','ai_video')]])
-    elif len(pieces)>=3 and pieces[1] in ('image','video'):
-        kind=pieces[1];ratio=':'.join(pieces[2:]);allowed=('1:1','16:9','9:16') if kind=='image' else ('16:9','9:16')
-        if ratio not in allowed:return
+    elif len(pieces)==4 and pieces[1] in RATIOS:
+        kind=pieces[1];ratio=':'.join(pieces[2:])
+        if ratio not in RATIOS[kind]:
+            await send(update,'⚠️ Nisbah tidak disokong. Tiada debit.',[BACK]);return
         context.user_data['berry_studio_prompt']={'kind':kind,'ratio':ratio}
         await send(update,'Hantar prompt teks (1–1500 aksara). Harga dipaparkan sebelum Confirm.',[[('⬅️ Studio','ai_video')]])
     elif len(pieces)==3 and pieces[1] in ('confirm','cancel','status'):
@@ -133,6 +202,9 @@ async def prompt(update,context):
     if not state:return False
     flow=available(update,context); text=(update.message.text or '').strip()
     if not flow or text=='🏠 Home' or context.user_data.get('pending_receipt'):return False
+    if state.get('kind') not in await _modes(flow):
+        await send(update, '⚠️ Generation dijeda. Tiada debit.', [BACK])
+        return True
     try:
         t=await asyncio.to_thread(flow.prepare,update.effective_user.id,update.update_id,state['kind'],text,state['ratio'])
         p=t['payload'];q=p['quote'];ident=t['ticket_id']

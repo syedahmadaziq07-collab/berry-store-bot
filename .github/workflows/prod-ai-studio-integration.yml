@@ -4,11 +4,13 @@ on:
     branches: [main]
     paths:
       - 'bot.py'
+      - 'berry_menu_visuals.py'
       - 'telegram_image_flow.py'
       - 'ai_image_consent_store.py'
       - 'studio_runtime.py'
       - 'studio_telegram.py'
       - 'tests/test_studio_runtime.py'
+      - 'tests/test_legacy_studio_menu.py'
       - 'docs/sql/berry_ai_studio_*.sql'
       - 'docs/sql/verify_ai_studio_*.sql'
       - 'telegram_image_delivery.py'
@@ -23,11 +25,13 @@ on:
   pull_request:
     paths:
       - 'bot.py'
+      - 'berry_menu_visuals.py'
       - 'telegram_image_flow.py'
       - 'ai_image_consent_store.py'
       - 'studio_runtime.py'
       - 'studio_telegram.py'
       - 'tests/test_studio_runtime.py'
+      - 'tests/test_legacy_studio_menu.py'
       - 'docs/sql/berry_ai_studio_*.sql'
       - 'docs/sql/verify_ai_studio_*.sql'
       - 'telegram_image_delivery.py'
@@ -49,7 +53,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install 'httpx==0.25.2' 'python-telegram-bot==20.7'
-      - run: python -m py_compile bot.py studio_runtime.py studio_telegram.py telegram_image_flow.py telegram_image_delivery.py telegram_image_offer_builder.py staging_job_worker.py video_myr_worker.py fal_provider.py
+      - run: python -m py_compile bot.py berry_menu_visuals.py studio_runtime.py studio_telegram.py telegram_image_flow.py telegram_image_delivery.py telegram_image_offer_builder.py staging_job_worker.py video_myr_worker.py fal_provider.py
       - name: Startup safety, feature flags and wallet display
         run: python -m unittest discover -s tests -p test_prod_ai_studio_integration.py -v
       - name: Image consent and delivery modules
@@ -59,4 +63,5 @@ jobs:
       - name: Shared AI Studio runtime and customer mode
         run: |
           python -m unittest discover -s tests -p test_studio_runtime.py -v
+          python -m unittest discover -s tests -p test_legacy_studio_menu.py -v
           python -m unittest discover -s tests -p test_video_myr_worker.py -v

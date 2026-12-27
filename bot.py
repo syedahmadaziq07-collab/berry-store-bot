@@ -4223,14 +4223,42 @@ def _ai_video_back_button(callback: str) -> InlineKeyboardMarkup:
     ]])
 
 
+def _studio_private_chat(update):
+    user, chat = update.effective_user, update.effective_chat
+    return bool(user and chat and chat.type == "private" and chat.id == user.id)
+
+
+def _legacy_studio_keyboard():
+    """The original 16 controls; shared by runtime and admin preview."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🎬 Video Studio", callback_data="ai_studio:video"),
+         InlineKeyboardButton("🖼️ Image Studio", callback_data="ai_studio:image")],
+        [InlineKeyboardButton("✨ Transform Photo", callback_data="ai_studio:transform"),
+         InlineKeyboardButton("🎙️ Voice Studio", callback_data="ai_studio:voice")],
+        [InlineKeyboardButton("⬆️ Enhance Video", callback_data="ai_studio:enhance"),
+         InlineKeyboardButton("🎞️ Storyboard", callback_data="ai_studio:storyboard")],
+        [InlineKeyboardButton("💳 Top Up", callback_data="ai_studio:topup"),
+         InlineKeyboardButton("📁 My Creations", callback_data="ai_studio:history")],
+        [InlineKeyboardButton("💰 My Wallet", callback_data="ai_studio:wallet"),
+         InlineKeyboardButton("🎁 Referral", callback_data="ai_studio:referral")],
+        [InlineKeyboardButton("📝 Prompt Templates", callback_data="ai_studio:templates"),
+         InlineKeyboardButton("📖 Guide", callback_data="ai_studio:guide")],
+        [InlineKeyboardButton("👤 Account", callback_data="ai_studio:account"),
+         InlineKeyboardButton("💬 Support", callback_data="ai_studio:support")],
+        [InlineKeyboardButton("🧰 More Tools", callback_data="ai_studio:tools")],
+        [InlineKeyboardButton("🏠 Back to Berry Store", callback_data="home")],
+    ])
+
+
 async def show_ai_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Admin-only AI Studio hub, with clear sections and a preview balance."""
+    """Original Studio hub; runtime access and preview remain separate."""
     from studio_telegram import menu as pilot_menu
-    if await pilot_menu(update, context):
+    context.user_data.pop("ai_video_flow", None)
+    if await pilot_menu(update, context, _legacy_studio_keyboard()):
         return
     sender = (update.callback_query.edit_message_text if update.callback_query
               else update.message.reply_text)
-    if not _ai_video_is_admin(update):
+    if not _ai_video_is_admin(update) or not _studio_private_chat(update):
         await sender(
             "🚧 AI Studio belum dibuka kepada pelanggan.\n"
             "Generation berbayar belum diaktifkan.\n"
@@ -4239,7 +4267,6 @@ async def show_ai_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardButton("🛍 Browse Shop", callback_data="shop")]]),
         )
         return
-    context.user_data.pop("ai_video_flow", None)
     balance = await _wallet_balance(update.effective_user.id)
     balance_label = _berry_credits_label(balance) if balance is not None else "Belum tersedia"
     wallet_status = (
@@ -4251,24 +4278,7 @@ async def show_ai_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await sender(
         ai_studio_message(balance=balance_label, wallet_status=wallet_status),
         parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("🎬 Video Studio", callback_data="ai_studio:video"),
-             InlineKeyboardButton("🖼️ Image Studio", callback_data="ai_studio:image")],
-            [InlineKeyboardButton("✨ Transform Photo", callback_data="ai_studio:transform"),
-             InlineKeyboardButton("🎙️ Voice Studio", callback_data="ai_studio:voice")],
-            [InlineKeyboardButton("⬆️ Enhance Video", callback_data="ai_studio:enhance"),
-             InlineKeyboardButton("🎞️ Storyboard", callback_data="ai_studio:storyboard")],
-            [InlineKeyboardButton("💳 Top Up", callback_data="ai_studio:topup"),
-             InlineKeyboardButton("📁 My Creations", callback_data="ai_studio:history")],
-            [InlineKeyboardButton("💰 My Wallet", callback_data="ai_studio:wallet"),
-             InlineKeyboardButton("🎁 Referral", callback_data="ai_studio:referral")],
-            [InlineKeyboardButton("📝 Prompt Templates", callback_data="ai_studio:templates"),
-             InlineKeyboardButton("📖 Guide", callback_data="ai_studio:guide")],
-            [InlineKeyboardButton("👤 Account", callback_data="ai_studio:account"),
-             InlineKeyboardButton("💬 Support", callback_data="ai_studio:support")],
-            [InlineKeyboardButton("🧰 More Tools", callback_data="ai_studio:tools")],
-            [InlineKeyboardButton("🏠 Back to Berry Store", callback_data="home")],
-        ]),
+        reply_markup=_legacy_studio_keyboard(),
     )
 
 
@@ -4286,11 +4296,13 @@ async def show_ai_studio_section(
     update: Update, context: ContextTypes.DEFAULT_TYPE, section: str,
 ):
     """Keep unfinished services informative, without pretending to charge or run AI."""
-    from studio_telegram import available as studio_available
+    from studio_telegram import available as studio_available, section as runtime_section
     studio = studio_available(update, context)
-    if not _ai_video_is_admin(update) and not (studio and studio.customer_mode and section in ("topup", "wallet", "transactions")):
+    if not _studio_private_chat(update) or (not _ai_video_is_admin(update) and not studio):
         return
     context.user_data.pop("ai_video_flow", None)
+    if studio and await runtime_section(update, context, section, studio):
+        return
     back = [InlineKeyboardButton("⬅️ Back to AI Studio", callback_data="ai_video")]
 
     if section == "video":
@@ -4376,7 +4388,7 @@ async def show_ai_studio_section(
             "👤 ACCOUNT\n━━━━━━━━━━━━━━━━━━\n"
             f"Telegram ID: {user.id}\n"
             f"Username: @{user.username or 'tiada'}\n\n"
-            "Lihat baki wallet dan sejarah video melalui menu di bawah."
+            "Lihat baki wallet dan status My Creations melalui menu di bawah."
         )
         buttons = [
             [InlineKeyboardButton("💰 My Wallet", callback_data="ai_studio:wallet"),
@@ -4388,17 +4400,24 @@ async def show_ai_studio_section(
             "Cuba inspirasi prompt video ini:\n\n"
             "🌅 Cinematic sunrise over a beach, slow camera pan, soft waves.\n\n"
             "🏙️ Night city skyline in the rain, realistic lighting, smooth zoom.\n\n"
-            "Salin dan ubah ikut idea anda. Generation masih belum aktif."
+            "Salin dan ubah ikut idea anda."
+            + (" Pilih Video Studio atau Image Studio untuk semak ketersediaan." if studio else " Generation masih belum aktif.")
         )
         buttons = []
     elif section == "guide":
         text = (
             "📖 QUICK GUIDE\n━━━━━━━━━━━━━━━━━━\n"
-            "1️⃣ Pilih Video Studio.\n"
-            "2️⃣ Pilih Gambar → Video dan durasi.\n"
-            "3️⃣ Pilih model dan ratio.\n"
-            "4️⃣ Hantar gambar, kemudian prompt.\n\n"
-            "⚠️ Bot masih preview — tiada video akan dijana atau caj dikenakan."
+            + ("1️⃣ Pilih Video Studio (teks → video) atau Image Studio (teks → gambar).\n"
+               "2️⃣ Pilih model dan nisbah yang tersedia.\n"
+               "3️⃣ Hantar prompt teks.\n"
+               "4️⃣ Semak harga dan tekan Confirm hanya jika bersetuju.\n\n"
+               "Tiada debit sebelum Confirm. Jika model atau bajet tidak tersedia, generation dijeda."
+               if studio else
+               "1️⃣ Pilih Video Studio.\n"
+               "2️⃣ Pilih Gambar → Video dan durasi.\n"
+               "3️⃣ Pilih model dan ratio.\n"
+               "4️⃣ Hantar gambar, kemudian prompt.\n\n"
+               "⚠️ Bot masih preview — tiada video akan dijana atau caj dikenakan.")
         )
         buttons = []
     elif section == "tools":
@@ -4469,8 +4488,12 @@ async def show_ai_topup_plan(update: Update, context: ContextTypes.DEFAULT_TYPE,
     """Preview plan with a button; checkout disabled until wallet crediting is safe."""
     from studio_telegram import available as studio_available
     studio = studio_available(update, context)
-    if not _ai_video_is_admin(update) and not (studio and studio.customer_mode):
+    if not _studio_private_chat(update) or (not _ai_video_is_admin(update) and not (studio and studio.customer_mode)):
         return
+    if studio:
+        from studio_telegram import section as runtime_section
+        if await runtime_section(update, context, "topup", studio):
+            return
     plan = BERRY_TOPUP_PLANS.get(plan_key)
     if not plan:
         return
