@@ -2601,8 +2601,8 @@ async def create_order(update: Update, context: ContextTypes.DEFAULT_TYPE, produ
             await delete_flow_messages(context, context.bot, chat_id, user.id,
                                        ["variant_select", "product_detail", "active_order", "error_message"])
             await context.bot.send_message(chat_id, "✅ Email Canva EDU diterima! Sila teruskan pembayaran.")
-            await send_payment_page(context, chat_id, user.id,
-                                    {"id": order_id, "amount": total, "status": "pending"}, order_id)
+            await send_shop_payment_methods(context, chat_id, user.id,
+                                    {"id": order_id, "product_name": product_name, "quantity": qty, "amount": total, "status": "pending"}, order_id)
         finally:
             context.user_data.pop(lock_user, None)
         return
@@ -2660,9 +2660,9 @@ async def create_order(update: Update, context: ContextTypes.DEFAULT_TYPE, produ
             chat_id, "✅ Maklumat profile Netflix diterima! Sila teruskan pembayaran."
         )
         try:
-            await send_payment_page(
+            await send_shop_payment_methods(
                 context, chat_id, user.id,
-                {"id": order_id, "amount": total, "status": "pending"}, order_id,
+                {"id": order_id, "product_name": product_name, "quantity": qty, "amount": total, "status": "pending"}, order_id,
             )
         finally:
             context.user_data.pop(lock_user, None)
@@ -2763,6 +2763,35 @@ async def _get_tenant_qr() -> tuple[str, str]:
     return file_id, url
 
 
+async def send_shop_payment_methods(context, chat_id: int, user_id: int, order: dict, order_id: str):
+    """Display the shop payment chooser. Only the existing manual QR is available."""
+    product, separator, plan = str(order.get("product_name") or "Berry Store product").partition(" — ")
+    amount = Decimal(str(order["amount"]))
+    quantity = order.get("quantity")
+    summary = (
+        "🍓 BERRY STORE | CHECKOUT\n"
+        f"Order ID: {order_id}\n"
+        "Status: Awaiting Payment\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"Product: {product}\n"
+        + (f"Plan: {plan}\n" if separator and plan else "")
+        + (f"Quantity: {quantity}\n" if quantity is not None else "")
+        + f"Total: RM {amount:.2f}\n\nChoose your payment method:"
+    )
+    menu = await context.bot.send_message(
+        chat_id, summary,
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔒 DuitNow QR (Auto) · Soon", callback_data="berry_pay_soon")],
+            [InlineKeyboardButton("PayPal · Soon", callback_data="berry_pay_soon"),
+             InlineKeyboardButton("USDT · Soon", callback_data="berry_pay_soon")],
+            [InlineKeyboardButton("📲 QRIS / PayNow / TnG (Manual)", callback_data=f"berry_pay_manual:{order_id}")],
+            [InlineKeyboardButton("✖ Cancel Order", callback_data=f"cancel_order:{order_id}")],
+        ]),
+    )
+    await delete_flow_messages(context, context.bot, chat_id, user_id, ["payment_method"])
+    track_flow_message(context, menu, "payment_method")
+
+
 async def send_payment_page(context, chat_id: int, user_id: int, order: dict, order_id: str):
     """Shared payment page: sends QR + action buttons.
     Used by both new orders (Proceed to Payment) and active pending orders (Continue Payment).
@@ -2844,7 +2873,7 @@ async def send_payment_page(context, chat_id: int, user_id: int, order: dict, or
             log.error(f"[PAYMENT] send action buttons failed: {_safe_error(exc)}")
 
 
-async def show_payment(update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: str):
+async def show_payment(update: Update, context: ContextTypes.DEFAULT_TYPE, order_id: str, *, manual=False):
     """Validate order and delegate to send_payment_page. Called for new and active orders."""
     _t_pay = time.monotonic()
     chat_id = update.effective_chat.id
@@ -2852,7 +2881,7 @@ async def show_payment(update: Update, context: ContextTypes.DEFAULT_TYPE, order
     try:
         rows = await _run_supabase(
             f"orders.payment id={order_id}",
-            lambda: sb_get("orders", f"select=id,user_id,amount,status,username,product_name&id=eq.{order_id}&limit=1"),
+            lambda: sb_get("orders", f"select=id,user_id,amount,status,username,product_name,quantity&id=eq.{order_id}&limit=1"),
         )
         order = rows[0] if rows else None
         if not order:
@@ -2861,7 +2890,7 @@ async def show_payment(update: Update, context: ContextTypes.DEFAULT_TYPE, order
             err_msg = await context.bot.send_message(chat_id, "⚠️ Order tidak dijumpai.", reply_markup=back_shop())
             track_flow_message(context, err_msg, "error_message")
             return
-        if str(order.get("user_id")) != str(user_id) and user_id != ADMIN_ID:
+        if str(order.get("user_id")) != str(user_id) and (manual or user_id != ADMIN_ID):
             log.warning(f"[SECURITY] Blocked payment view non-owner user_id={user_id} order_id={order_id}")
             await delete_flow_messages(context, context.bot, chat_id, user_id, ["error_message"])
             err_msg = await context.bot.send_message(chat_id, "⛔ Order ini bukan milik anda.", reply_markup=back_shop())
@@ -2885,8 +2914,12 @@ async def show_payment(update: Update, context: ContextTypes.DEFAULT_TYPE, order
         track_flow_message(context, err_msg, "error_message")
         return
 
-    await send_payment_page(context, chat_id, user_id, order, order_id)
+    if manual or not str(order_id).startswith("ORD"):
+        await send_payment_page(context, chat_id, user_id, order, order_id)
+    else:
+        await send_shop_payment_methods(context, chat_id, user_id, order, order_id)
     log.info(f"[TIMING] show_payment total_ms={int((time.monotonic()-_t_pay)*1000)} order_id={order_id}")
+    return True
 
 # ─── Paid / Receipt ───────────────────────────────────────────────────────────
 
@@ -5005,7 +5038,7 @@ def _is_rate_limited(user_id: int) -> bool:
 # Tags: shop_list, product_detail, variant_select, order_summary,
 #        active_order, payment_qr, receipt_instruction, error_message
 
-FLOW_TAGS = ["shop_list", "product_detail", "variant_select", "order_summary",
+FLOW_TAGS = ["shop_list", "product_detail", "variant_select", "order_summary", "payment_method",
              "active_order", "payment_qr", "receipt_instruction", "error_message"]
 
 def _flow_key():
@@ -5071,6 +5104,11 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q    = update.callback_query
     data = q.data
     log.info(f"Button: {data} from {update.effective_user.id}")
+
+    # Coming-soon buttons never create a payment or change an order.
+    if data == "berry_pay_soon":
+        await q.answer("Coming soon — this payment method is not available yet.", show_alert=True)
+        return
 
     # ═══ Answer immediately to dismiss Telegram loading BEFORE any slow logic ═══
     try:
@@ -5385,6 +5423,22 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif data.startswith("admin_cancel_confirm:"):
             await admin_confirm_shop_cancel(update, context, data.split(":", 1)[1])
 
+        elif data.startswith("berry_pay_manual:"):
+            order_id = data.split(":", 1)[1]
+            user_id = update.effective_user.id
+            chat_id = update.effective_chat.id
+            if (update.effective_chat.type != "private" or chat_id != user_id
+                    or not re.fullmatch(r"ORD[A-Za-z0-9-]{1,45}", order_id)):
+                return
+            if not _acquire_lock(context, user_id, order_id, "manual_payment"):
+                return
+            try:
+                if await show_payment(update, context, order_id, manual=True):
+                    await delete_flow_messages(context, context.bot, chat_id, user_id, ["payment_method"])
+                    await safe_delete_message(context.bot, chat_id, q.message.message_id)
+            finally:
+                _release_lock(context, user_id, order_id, "manual_payment")
+
         elif data.startswith("pay:"):
             order_id = data.split(":", 1)[1] if ":" in data else ""
             user_id = update.effective_user.id
@@ -5474,7 +5528,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await cancel_order(update, context, order_id)
             try:
                 await delete_flow_messages(context, context.bot, chat_id, user_id,
-                                           ["order_summary", "active_order", "payment_qr",
+                                           ["order_summary", "active_order", "payment_qr", "payment_method",
                                             "receipt_instruction"])
                 await safe_delete_message(context.bot, chat_id, q.message.message_id)
             except Exception as exc:
