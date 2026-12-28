@@ -595,7 +595,7 @@ _hitpay_sandbox = None
 if _get_env("BERRY_HITPAY_SANDBOX_ENABLED", "false").lower() == "true":
     try:
         from hitpay_staged import service_from_env, register_webhook
-        _hitpay_sandbox = service_from_env()
+        _hitpay_sandbox = service_from_env(SUPABASE_URL, SUPABASE_SERVICE_KEY, TENANT_ID)
         register_webhook(_app, _hitpay_sandbox)
     except Exception as exc:
         _hitpay_sandbox = None
@@ -2783,6 +2783,28 @@ async def _get_tenant_qr() -> tuple[str, str]:
     return file_id, url
 
 
+def _hitpay_order_test_enabled():
+    return bool(_hitpay_sandbox is not None and
+                _get_env("BERRY_HITPAY_SANDBOX_ORDER_TEST", "false").lower() == "true")
+
+
+async def _hitpay_order_test(update, context):
+    from hitpay_checkout_binding import run_linked_preview
+    def read_order(oid, uid):
+        rows = sb_get("orders", f"select=id,user_id,amount,status,receipt_file_id,product_name,product_id,quantity&id=eq.{oid}&user_id=eq.{uid}&limit=1")
+        return rows[0] if rows else None
+
+    async def validate_turnitin(ctx, oid, uid):
+        flow = _turnitin_service(ctx)
+        if flow is None or not flow.allowed(uid):
+            return False
+        row = await flow.call("customer_status", p_user=uid, p_order_id=oid)
+        return isinstance(row, dict) and row.get("state") == "pending_payment"
+
+    await run_linked_preview(update, context, _hitpay_sandbox, ADMIN_ID,
+                             read_order, validate_turnitin, _hitpay_order_test_enabled())
+
+
 async def send_shop_payment_methods(context, chat_id: int, user_id: int, order: dict, order_id: str):
     """Display the shared payment chooser. Only the existing manual QR is available."""
     product, separator, plan = str(order.get("product_name") or "Berry Store product").partition(" — ")
@@ -2805,6 +2827,8 @@ async def send_shop_payment_methods(context, chat_id: int, user_id: int, order: 
     menu = await context.bot.send_message(
         chat_id, summary,
         reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🧪 DuitNow QR (Sandbox)", callback_data=f"hp_order_test:{order_id}")]
+            if _hitpay_order_test_enabled() and user_id == ADMIN_ID and chat_id == ADMIN_ID else
             [InlineKeyboardButton("🔒 DuitNow QR (Auto) · Soon", callback_data="berry_pay_soon")],
             [InlineKeyboardButton("PayPal · Soon", callback_data="berry_pay_soon"),
              InlineKeyboardButton("USDT · Soon", callback_data="berry_pay_soon")],
@@ -5295,6 +5319,11 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if await _block_if_expired(update, context):
         return
 
+    if data.startswith("hp_order_test:"):
+        if _hitpay_order_test_enabled() and update.effective_user.id == ADMIN_ID:
+            await _hitpay_order_test(update, context)
+        return
+
     # ── Backward compatibility for old callback data patterns ────────────────
     # Normalize old formats to new colon-separated format
     if data == "continue_payment" or data.startswith("continue_payment:"):
@@ -7607,6 +7636,8 @@ def build_app() -> Application:
     if _hitpay_sandbox is not None:
         from hitpay_staged import register_owner
         register_owner(app, ADMIN_ID, _hitpay_sandbox)
+        if _hitpay_order_test_enabled():
+            app.add_handler(CommandHandler("hitpay_sandbox_order", _hitpay_order_test))
     # Read-only owner auth check: no fal.ai model submission or wallet action.
     from berry_fal_authcheck import owner_fal_auth
     app.add_handler(CommandHandler("falauth", owner_fal_auth))
