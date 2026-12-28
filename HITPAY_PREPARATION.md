@@ -125,3 +125,26 @@ the future approved fulfillment implementation.
 All 26 mock tests passed locally (no live funds, API request or database changes).
 The SQL draft has not been executed against Postgres. No Render deployment,
 no environment changes, no merchant account registration.
+
+
+## Linked checkout and database draft — queued, disabled
+The shared checkout chooser can show an owner-only **sandbox** option for
+real pending order IDs (ORD / BT / TT) only if sandbox is explicitly enabled
+and BERRY_HITPAY_SANDBOX_ORDER_TEST=true. Customer menu is unchanged.
+Use on a separate staging bot with test orders only:
+- BERRY_HITPAY_SANDBOX_DB_BACKEND=supabase
+- BERRY_HITPAY_SANDBOX_ORDER_TEST=true
+- Existing Supabase staging URL, service-role key, and tenant ID.
+- Review/apply HITPAY_SANDBOX_CHECKOUT_SCHEMA_DRAFT.sql only to staging.
+- Owner command /hitpay_sandbox_order <ORDER_ID> or the owner sandbox button.
+
+The code reads tenant-scoped orders and verifies exact owner, pending status,
+no receipt, authoritative DB amount, top-up plan price and actual Turnitin
+pending_payment state. The sandbox request key binds each test to the order
+and user; uniqueness and compare-and-set prevent duplicate completion.
+No order approval RPC, stock, receipt, wallet or Turnitin data is changed.
+The live backend/ledger remains separate for an approved independent channel.
+There is no live digital checkout/fulfillment integration; Telegram Stars
+remain required for digital products and services inside Telegram.
+The two SQL drafts are not applied and not integration-tested against Postgres.
+Eight additional mock binding/ledger tests passed. No deployment.
