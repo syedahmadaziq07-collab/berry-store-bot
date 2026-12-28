@@ -84,3 +84,44 @@ The mock tests do not prove real merchant or sandbox account acceptance.
   operates a genuinely separate, permitted sales channel, a live HitPay
   integration needs a separate review, durable transaction/fulfillment
   implementation, reconciliation, and explicit launch approval.
+
+
+## Production backend staged on 29 December (NOT ACTIVE)
+The production adapter in hitpay_live.py uses the real HitPay endpoint
+https://api.hit-pay.com/v1/payment-requests, not the sandbox endpoint. It validates
+a dynamic MYR QR, CRC and exact amount, and signs no outbound payments itself.
+It renders a real fixed-amount card, verifies the provider completion webhook,
+and atomically marks an independent order's dedicated ledger row completed.
+It does not deliver goods, credit a wallet, or mutate Telegram orders.
+
+Files:
+- hitpay_live.py: live API, QR display, HMAC webhook, tenant-scoped durable ledger.
+- HITPAY_LIVE_SCHEMA_DRAFT.sql: explicit draft, NOT applied; service-role-only RLS
+  and uniqueness on order/provider request/provider payment IDs. No existing
+  table changes. Review and test against a disposable database before rollout.
+- test_hitpay_live.py: mock provider and database integration tests.
+- bot.py: disabled webhook registration; no Telegram customer buttons changed.
+
+Keep these flags unset or false for January's ordinary deployment.
+Credentials alone are insufficient to enable live calls:
+- BERRY_HITPAY_LIVE_ENABLED=false
+- BERRY_HITPAY_LIVE_CHANNEL=approved_independent_store (only after actual approval)
+- BERRY_HITPAY_LIVE_API_KEY=<live business API key>
+- BERRY_HITPAY_LIVE_WEBHOOK_SALT=<live endpoint-specific salt>
+
+Separate approved sales channel required. For an independent storefront, obtain
+merchant/catalog approval, implement authenticated server-side price source and
+fulfillment, apply reviewed ledger schema, register HTTPS endpoint
+/webhooks/hitpay/live using payment_request.completed, verify sandbox and actual
+merchant response fields with a controlled test, and explicitly approve the
+live launch. Do not connect the Telegram digital-product, wallet or Turnitin
+checkout to this adapter; Telegram requires Stars for digital goods/services.
+Live creation accepts only independent WEB-* orders from trusted server code;
+no public route to create requests and no existing checkout connection were
+added. An ambiguous provider POST needs merchant reconciliation; no automatic
+retry or payment based on a tap. Handle cancellation/refunds/late payments in
+the future approved fulfillment implementation.
+
+All 26 mock tests passed locally (no live funds, API request or database changes).
+The SQL draft has not been executed against Postgres. No Render deployment,
+no environment changes, no merchant account registration.
