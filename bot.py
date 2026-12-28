@@ -3504,6 +3504,23 @@ async def _approve_order_core(context: ContextTypes.DEFAULT_TYPE, order_id: str)
     send_approved_msg = (await _setting("send_payment_approved_message", "true")).lower() == "true"
     log.info(f"[APPROVAL_MESSAGE] tenant_id={TENANT_ID} send_payment_approved_message={send_approved_msg}")
 
+    # Send branded confirmation only after the existing receipt approval transaction
+    # succeeds. Best effort: a photo failure must not interrupt fulfilment.
+    if send_approved_msg and str(order_id).startswith("ORD"):
+        try:
+            from berry_payment_artwork import paid_png, paid_caption
+            await context.bot.send_photo(
+                chat_id=int(order["user_id"]),
+                photo=paid_png(),
+                caption=paid_caption(order, order_id),
+                read_timeout=10,
+                write_timeout=10,
+                connect_timeout=10,
+            )
+        except Exception as exc:
+            log.warning("[APPROVAL_CARD] customer notification failed: %s", type(exc).__name__)
+
+
     # ── AUTO DELIVERY path ─────────────────────────────────────────────────────
     if _delivery_mode == "auto":
         cred_sent = False
