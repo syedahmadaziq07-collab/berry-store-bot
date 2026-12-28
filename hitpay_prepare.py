@@ -113,31 +113,12 @@ def verify_completion(raw_body, headers, salt, expected):
         raise PaymentError("Invalid completion payload") from None
 
 
-def preview_png(amount, reference):
-    """Local non-payable QR artwork; encodes plain demo text, not bank data."""
-    import qrcode
-    from PIL import Image, ImageDraw, ImageFont
-    qr = qrcode.make("BERRY TEST ONLY - NOT PAYABLE - " + reference).convert("RGB")
-    canvas = Image.new("RGB", (640, 760), "#f7f3ff")
-    draw = ImageDraw.Draw(canvas)
-    def center(text, y, size, color):
-        try:
-            font = ImageFont.truetype("DejaVuSans-Bold.ttf", size)
-        except OSError:
-            font = ImageFont.load_default()
-        draw.text((320, y), text, fill=color, font=font, anchor="mm")
-    center("BERRY STORE", 48, 34, "#4b267a")
-    center("DUITNOW QR PREVIEW", 100, 27, "#4b267a")
-    qr = qr.resize((400, 400), Image.Resampling.NEAREST)
-    canvas.paste(qr, (120, 140))
-    center("RM " + str(money(amount)), 584, 42, "#23113c")
-    center("DEMO - NO REAL PAYMENT", 645, 24, "#a42445")
-    center(reference[-12:].upper(), 702, 23, "#4b267a")
-    out = BytesIO()
-    canvas.save(out, format="PNG")
-    out.seek(0)
-    out.name = "berry-payment-demo.png"
-    return out
+def preview_png(amount, reference, expires=None):
+    """Non-payable QR in the approved Berry Store metallic-blue template."""
+    from datetime import datetime, timedelta, timezone
+    from berry_payment_artwork import render_preview_qr
+    return render_preview_qr(money(amount), reference,
+                             expires or datetime.now(timezone.utc) + timedelta(minutes=10))
 
 
 def is_owner_private(update, admin_id):
@@ -148,11 +129,20 @@ def is_owner_private(update, admin_id):
 
 
 def register_preview(app, admin_id, enabled=False):
-    """No-op unless explicitly enabled. Local demo only, never touches checkout."""
+    """Owner-only simulation; no actual orders, provider calls or wallet writes."""
     if not enabled or not admin_id:
         return
-    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    from datetime import datetime, timedelta, timezone
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
     from telegram.ext import CommandHandler, CallbackQueryHandler
+    from berry_payment_artwork import paid_png, paid_caption
+
+    def keyboard(tag, requested=False):
+        rows = [[InlineKeyboardButton("✓ I've paid / Check status", callback_data=f"hp_preview:check:{tag}")]]
+        if requested:
+            rows.append([InlineKeyboardButton("✓ Simulate Admin Approval", callback_data=f"hp_preview:approve:{tag}")])
+        rows.append([InlineKeyboardButton("✕ Cancel Order", callback_data=f"hp_preview:cancel:{tag}")])
+        return InlineKeyboardMarkup(rows)
 
     async def preview(update, context):
         if not is_owner_private(update, admin_id):
@@ -165,15 +155,18 @@ def register_preview(app, admin_id, enabled=False):
             await update.effective_message.reply_text("Usage: /hitpay_preview 10.00 (RM0.01–RM1000)")
             return
         ref = new_reference()
-        context.user_data["berry_hitpay_preview"] = ref
+        expires = datetime.now(timezone.utc) + timedelta(minutes=10)
         tag = ref[-16:]
+        order_id = "DEMO-" + ref[-12:].upper()
+        context.user_data["berry_hitpay_preview"] = {
+            "ref": ref, "amount": amount, "expires": expires, "state": "pending"
+        }
         await update.effective_message.reply_photo(
-            photo=preview_png(amount, ref),
-            caption=f"🧪 PAYMENT PREVIEW ONLY\nOrder: {ref}\nAmount: RM {amount}\nStatus: Awaiting payment (demo)\nNo real payment or wallet credit.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("✓ I've paid / Check status", callback_data=f"hp_preview:check:{tag}")],
-                [InlineKeyboardButton("✕ Cancel preview", callback_data=f"hp_preview:cancel:{tag}")],
-            ]),
+            photo=preview_png(amount, ref, expires),
+            caption=(f"🧪 BERRY STORE | PAYMENT DEMO\nOrder: {order_id}\n"
+                     f"Status: Awaiting Payment\nProduct: Demo product\nQuantity: 1\n"
+                     f"Total: RM {amount}\n\nThis QR cannot receive real money."),
+            reply_markup=keyboard(tag),
         )
 
     async def action(update, context):
@@ -182,16 +175,42 @@ def register_preview(app, admin_id, enabled=False):
             await q.answer("Owner only", show_alert=True)
             return
         _, choice, tag = q.data.split(":")
-        current = context.user_data.get("berry_hitpay_preview", "")
-        if not current or not current.endswith(tag):
-            await q.answer("Preview expired", show_alert=True)
+        current = context.user_data.get("berry_hitpay_preview")
+        if (not isinstance(current, dict) or not current["ref"].endswith(tag)
+                or datetime.now(timezone.utc) >= current["expires"]):
+            await q.answer("Preview expired or no longer active", show_alert=True)
             return
         if choice == "cancel":
             context.user_data.pop("berry_hitpay_preview", None)
             await q.answer("Preview cancelled")
             await q.edit_message_reply_markup(reply_markup=None)
             return
-        await q.answer("Demo only: no payment received", show_alert=True)
+        if choice == "check":
+            current["state"] = "waiting_approval"
+            await q.answer("Demo only — waiting for simulated admin approval", show_alert=True)
+            await q.edit_message_caption(
+                caption=(f"🧪 BERRY STORE | PAYMENT DEMO\nOrder: DEMO-{current['ref'][-12:].upper()}\n"
+                         f"Status: Waiting for admin approval (demo)\nTotal: RM {current['amount']}\n"
+                         "\nNo real payment or wallet credit."),
+                reply_markup=keyboard(tag, requested=True),
+            )
+            return
+        if choice == "approve":
+            if current["state"] != "waiting_approval":
+                await q.answer("Use I've paid first", show_alert=True)
+                return
+            # Remove state before sending, so repeated taps cannot approve twice.
+            context.user_data.pop("berry_hitpay_preview", None)
+            await q.answer("Simulated approval — no real money")
+            order = {"product_name": "Demo product", "quantity": 1, "amount": str(current["amount"])}
+            caption = paid_caption(order, "DEMO-" + current["ref"][-12:].upper(), demo=True)
+            try:
+                await q.edit_message_media(
+                    media=InputMediaPhoto(media=paid_png(demo=True), caption=caption),
+                    reply_markup=None,
+                )
+            except Exception:
+                await q.message.reply_photo(photo=paid_png(demo=True), caption=caption)
 
     app.add_handler(CommandHandler("hitpay_preview", preview))
-    app.add_handler(CallbackQueryHandler(action, pattern=r"^hp_preview:(check|cancel):[0-9a-f]{16}$"))
+    app.add_handler(CallbackQueryHandler(action, pattern=r"^hp_preview:(check|approve|cancel):[0-9a-f]{16}$"))
