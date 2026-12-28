@@ -2796,6 +2796,29 @@ async def send_shop_payment_methods(context, chat_id: int, user_id: int, order: 
     track_flow_message(context, menu, "payment_method")
 
 
+async def _verified_manual_qr_photo(bot, file_id):
+    """Download owner QR and validate exact payload in the final artwork."""
+    from berry_payment_artwork import manual_qr_png
+    qr_file = await bot.get_file(file_id, read_timeout=8, connect_timeout=5)
+    if qr_file.file_size is not None and qr_file.file_size > 5_000_000:
+        raise ValueError("QR image too large for artwork")
+    raw_qr = await qr_file.download_as_bytearray(read_timeout=8, connect_timeout=5)
+    return await asyncio.to_thread(manual_qr_png, bytes(raw_qr))
+
+
+async def _manual_qr_startup_check(context):
+    """Read-only owner QR verification; no customer messages, orders or payments."""
+    try:
+        file_id, url = await _get_tenant_qr()
+        if not file_id:
+            log.warning("[QR_VERIFY] SKIP: no Telegram QR photo configured")
+            return
+        await _verified_manual_qr_photo(context.bot, file_id)
+        log.info("[QR_VERIFY] PASS: original QR payload matches template and compression checks; shared manual checkout")
+    except Exception as exc:
+        log.warning("[QR_VERIFY] FALLBACK: original QR retained (%s)", type(exc).__name__)
+
+
 async def send_payment_page(context, chat_id: int, user_id: int, order: dict, order_id: str):
     """Shared payment page: sends QR + action buttons.
     Used by both new orders (Proceed to Payment) and active pending orders (Continue Payment).
@@ -2826,12 +2849,8 @@ async def send_payment_page(context, chat_id: int, user_id: int, order: dict, or
         # The artwork is presentation only; the original remains the fallback.
         photo = _qr_file_id
         try:
-            from berry_payment_artwork import manual_qr_png
-            qr_file = await context.bot.get_file(_qr_file_id, read_timeout=8, connect_timeout=5)
-            if qr_file.file_size is not None and qr_file.file_size > 5_000_000:
-                raise ValueError("QR image too large for artwork")
-            raw_qr = await qr_file.download_as_bytearray(read_timeout=8, connect_timeout=5)
-            photo = await asyncio.to_thread(manual_qr_png, bytes(raw_qr))
+            photo = await _verified_manual_qr_photo(context.bot, _qr_file_id)
+            log.info("[QR_VERIFY] PASS: manual checkout QR payload verified")
         except Exception as exc:
             log.warning("[PAYMENT] manual artwork unavailable: %s", type(exc).__name__)
         try:
@@ -7686,6 +7705,7 @@ def build_app() -> Application:
             name="auto_cancel_expired_orders",
         )
         log.info("[AUTO-CANCEL] Background job registered successfully")
+        app.job_queue.run_once(_manual_qr_startup_check, when=8, name="manual_qr_verify_startup")
         app.job_queue.run_daily(
             _send_daily_sales_report,
             time=dt_time(hour=0, minute=0, second=0, tzinfo=ZoneInfo("Asia/Kuala_Lumpur")),

@@ -80,8 +80,32 @@ def paid_caption(order, order_id, *, demo=False, now=None):
     )[:1024]
 
 
+def _single_qr_payload(image):
+    """Decode exactly one distinct QR payload; never log or return it to users."""
+    import zxingcpp
+    hits = zxingcpp.read_barcodes(image, formats=zxingcpp.BarcodeFormat.QRCode)
+    payloads = {bytes(hit.bytes) for hit in hits if hit.valid and hit.bytes}
+    if len(payloads) != 1:
+        raise ValueError("QR source is unreadable or ambiguous")
+    return payloads.pop()
+
+
+def _manual_card_matches(canvas, payload):
+    """Check both full-resolution artwork and approximate Telegram compression."""
+    if _single_qr_payload(canvas) != payload:
+        raise ValueError("Manual QR payload mismatch")
+    for side, quality in ((1024, 75), (800, 70)):
+        compact = canvas.resize((side, side), Image.Resampling.LANCZOS)
+        jpg = BytesIO()
+        compact.save(jpg, "JPEG", quality=quality)
+        jpg.seek(0)
+        with Image.open(jpg) as encoded:
+            if _single_qr_payload(encoded) != payload:
+                raise ValueError("Compressed QR payload mismatch")
+
+
 def manual_qr_png(source: bytes):
-    """Frame the currently configured QR image without changing its contents."""
+    """Only return artwork when its QR decodes exactly like the owner source."""
     if not source or len(source) > 5_000_000:
         raise ValueError("Invalid QR image size")
     with Image.open(BytesIO(source)) as original:
@@ -90,11 +114,28 @@ def manual_qr_png(source: bytes):
         qr = ImageOps.exif_transpose(original).convert("RGB")
     if min(qr.size) < 100:
         raise ValueError("QR source too small")
+    payload = _single_qr_payload(qr)
     canvas = _load("berry_manual_template.b64")
-    # Full source image, no crop/stretch, using a crisp nearest-neighbour fit.
-    # Keep the white margin clear around its edges.
-    qr = ImageOps.contain(qr, (438, 418), Image.Resampling.NEAREST)
-    if min(qr.size) < 100:
-        raise ValueError("QR source aspect ratio unsuitable for template")
-    canvas.paste(qr, (627 - qr.width // 2, 709 - qr.height // 2))
+    # Preserve the original photo where it still scans reliably.
+    fitted = ImageOps.contain(qr, (438, 418), Image.Resampling.NEAREST)
+    canvas.paste(fitted, (627 - fitted.width // 2, 709 - fitted.height // 2))
+    try:
+        _manual_card_matches(canvas, payload)
+    except ValueError:
+        # If the old picture has too much decoration, re-encode its exact bytes.
+        # Never generate or modify a payment address, merchant or amount.
+        import qrcode
+        qr_code = qrcode.QRCode(box_size=1, border=4,
+                                 error_correction=qrcode.constants.ERROR_CORRECT_M)
+        qr_code.add_data(payload, optimize=0)
+        qr_code.make(fit=True)
+        fitted = qr_code.make_image(fill_color="black", back_color="white").convert("RGB")
+        scale = 418 // fitted.width
+        if scale < 2:
+            raise ValueError("QR too dense for template")
+        fitted = fitted.resize((fitted.width * scale, fitted.height * scale),
+                               Image.Resampling.NEAREST)
+        canvas = _load("berry_manual_template.b64")
+        canvas.paste(fitted, (627 - fitted.width // 2, 709 - fitted.height // 2))
+        _manual_card_matches(canvas, payload)
     return _png(canvas, "berry-manual-payment.png")

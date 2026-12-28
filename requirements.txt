@@ -6,3 +6,4 @@ python-dotenv
 cryptography==50.0.0
 imageio-ffmpeg==0.6.0
 qrcode[pil]==8.2
+zxing-cpp==2.3.0
