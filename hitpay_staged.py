@@ -148,14 +148,16 @@ class SandboxService:
         except (ValueError, AttributeError, TypeError):
             raise PaymentError("Invalid sandbox reference") from None
         row = self.ledger.get(ref)
-        if not row or not row["provider_request_id"]:
+        if not row:
             raise PaymentError("Sandbox request not registered")
+        if not row.get("provider_request_id"):
+            raise RuntimeError("Sandbox reservation needs reconciliation")
         expected = SandboxPayment(row["provider_request_id"], ref, Decimal(row["amount"]), row["qr_payload"])
         pid = verify_completion(raw, headers, self.salt, expected)
         return self.ledger.complete(ref, pid, expected.request_id)
 
 
-def service_from_env():
+def service_from_env(base_url=None, service_key=None, tenant_id=None):
     """No connection, key access or database creation until explicit sandbox flag."""
     if os.getenv("BERRY_HITPAY_SANDBOX_ENABLED", "").lower() != "true":
         return None
@@ -164,10 +166,19 @@ def service_from_env():
     key = os.getenv("BERRY_HITPAY_SANDBOX_API_KEY", "").strip()
     salt = os.getenv("BERRY_HITPAY_SANDBOX_WEBHOOK_SALT", "").strip()
     path = os.getenv("BERRY_HITPAY_SANDBOX_DB_PATH", "").strip()
-    if not key or not salt or not path:
-        raise PaymentError("Sandbox credentials and persistent database path required")
+    if not key or not salt:
+        raise PaymentError("Sandbox credentials required")
     import httpx
-    return SandboxService(httpx.Client(), key, salt, SandboxLedger(path))
+    client = httpx.Client()
+    backend = os.getenv("BERRY_HITPAY_SANDBOX_DB_BACKEND", "sqlite")
+    if backend == "supabase":
+        from hitpay_checkout_binding import SupabaseSandboxLedger
+        ledger = SupabaseSandboxLedger(client, base_url, service_key, tenant_id)
+    elif backend == "sqlite" and path:
+        ledger = SandboxLedger(path)
+    else:
+        raise PaymentError("Explicit sandbox database required")
+    return SandboxService(client, key, salt, ledger)
 
 
 def register_webhook(flask_app, service):
