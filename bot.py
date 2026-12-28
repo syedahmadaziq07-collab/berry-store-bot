@@ -7419,6 +7419,9 @@ def build_app() -> Application:
         group=-1,
     )
     app.add_handler(CommandHandler("ping",        cmd_ping)); log.info("[HANDLERS] ping registered")
+    # Isolated owner-only UI preview. Disabled unless explicitly enabled.
+    from hitpay_prepare import register_preview
+    register_preview(app, ADMIN_ID, _get_env("BERRY_HITPAY_PREVIEW", "false").lower() == "true")
     # Read-only owner auth check: no fal.ai model submission or wallet action.
     from berry_fal_authcheck import owner_fal_auth
     app.add_handler(CommandHandler("falauth", owner_fal_auth))
