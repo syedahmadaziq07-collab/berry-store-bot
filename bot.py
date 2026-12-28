@@ -2806,14 +2806,43 @@ async def _verified_manual_qr_photo(bot, file_id):
     return await asyncio.to_thread(manual_qr_png, bytes(raw_qr))
 
 
+async def _verified_manual_qr_url(url):
+    """Fetch only the configured project's public storage QR; never follow redirects."""
+    from urllib.parse import urlsplit
+    from berry_payment_artwork import manual_qr_png
+    target = urlsplit(url)
+    project = urlsplit(SUPABASE_URL)
+    if (target.scheme != "https" or target.netloc != project.netloc
+            or not target.path.startswith("/storage/v1/object/public/")
+            or target.username or target.password):
+        raise ValueError("QR URL is not trusted project public storage")
+    raw = bytearray()
+    async with _httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+        async with client.stream("GET", url) as response:
+            response.raise_for_status()
+            async for chunk in response.aiter_bytes():
+                raw.extend(chunk)
+                if len(raw) > 5_000_000:
+                    raise ValueError("QR image too large for artwork")
+    return await asyncio.to_thread(manual_qr_png, bytes(raw))
+
+
 async def _manual_qr_startup_check(context):
     """Read-only owner QR verification; no customer messages, orders or payments."""
     try:
         file_id, url = await _get_tenant_qr()
-        if not file_id:
-            log.warning("[QR_VERIFY] SKIP: no Telegram QR photo configured")
+        if file_id:
+            try:
+                await _verified_manual_qr_photo(context.bot, file_id)
+            except Exception:
+                if not url:
+                    raise
+                await _verified_manual_qr_url(url)
+        elif url:
+            await _verified_manual_qr_url(url)
+        else:
+            log.warning("[QR_VERIFY] SKIP: no QR configured")
             return
-        await _verified_manual_qr_photo(context.bot, file_id)
         log.info("[QR_VERIFY] PASS: original QR payload matches template and compression checks; shared manual checkout")
     except Exception as exc:
         log.warning("[QR_VERIFY] FALLBACK: original QR retained (%s)", type(exc).__name__)
@@ -2870,12 +2899,21 @@ async def send_payment_page(context, chat_id: int, user_id: int, order: dict, or
         except Exception as exc:
             log.warning(f"[PAYMENT] file_id failed: {_safe_error(exc)}")
     if not qr_sent and _qr_url:
+        photo = _qr_url
         try:
-            qr_msg = await context.bot.send_photo(
-                chat_id=chat_id,
-                photo=_qr_url,
-                caption=caption,
-            )
+            photo = await _verified_manual_qr_url(_qr_url)
+            log.info("[QR_VERIFY] PASS: manual checkout QR payload verified from storage")
+        except Exception as exc:
+            log.warning("[PAYMENT] manual URL artwork unavailable: %s", type(exc).__name__)
+        try:
+            try:
+                qr_msg = await context.bot.send_photo(
+                    chat_id=chat_id, photo=photo, caption=caption)
+            except Exception:
+                if photo is _qr_url:
+                    raise
+                qr_msg = await context.bot.send_photo(
+                    chat_id=chat_id, photo=_qr_url, caption=caption)
             qr_sent = True
             track_flow_message(context, qr_msg, "payment_qr")
             log.info(f"[PAYMENT] QR sent via URL order_id={order_id}")
