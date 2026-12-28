@@ -2764,8 +2764,12 @@ async def _get_tenant_qr() -> tuple[str, str]:
 
 
 async def send_shop_payment_methods(context, chat_id: int, user_id: int, order: dict, order_id: str):
-    """Display the shop payment chooser. Only the existing manual QR is available."""
+    """Display the shared payment chooser. Only the existing manual QR is available."""
     product, separator, plan = str(order.get("product_name") or "Berry Store product").partition(" — ")
+    if str(order_id).startswith("BT"):
+        topup = _topup_plan_for_order(order)
+        if topup:
+            product, separator, plan = "Berry Credits Top Up", " — ", topup[1][0]
     amount = Decimal(str(order["amount"]))
     quantity = order.get("quantity")
     summary = (
@@ -2914,7 +2918,7 @@ async def show_payment(update: Update, context: ContextTypes.DEFAULT_TYPE, order
         track_flow_message(context, err_msg, "error_message")
         return
 
-    if manual or not str(order_id).startswith("ORD"):
+    if manual or not str(order_id).startswith(("ORD", "BT", "TT")):
         await send_payment_page(context, chat_id, user_id, order, order_id)
     else:
         await send_shop_payment_methods(context, chat_id, user_id, order, order_id)
@@ -4672,14 +4676,14 @@ async def checkout_ai_topup(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         await update.callback_query.message.reply_text(
             "ℹ️ Order ini sudah selesai atau ditutup. Tiada order baharu dibuat.")
         return
-    if order.get("status") == "waiting_approval":
+    if order.get("status") in ("waiting", "waiting_approval"):
         await update.callback_query.message.reply_text(
             "ℹ️ Resit order ini sudah diterima dan sedang menunggu semakan admin. Tak perlu bayar sekali lagi.")
         return
     if not created and not _topup_plan_for_order(order):
         await _offer_existing_unpaid_order(update, context, order)
         return
-    await send_payment_page(context, update.effective_chat.id, user.id, order, order["id"])
+    await send_shop_payment_methods(context, update.effective_chat.id, user.id, order, order["id"])
 
 
 def _topup_approve_atomic(order_id: str, admin_id: int):
@@ -5458,7 +5462,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             user_id = update.effective_user.id
             chat_id = update.effective_chat.id
             if (update.effective_chat.type != "private" or chat_id != user_id
-                    or not re.fullmatch(r"ORD[A-Za-z0-9-]{1,45}", order_id)):
+                    or not re.fullmatch(r"(?:ORD[A-Za-z0-9-]{1,45}|(?:BT|TT)[0-9A-F]{24})", order_id)):
                 return
             if not _acquire_lock(context, user_id, order_id, "manual_payment"):
                 return
@@ -7569,7 +7573,7 @@ def build_app() -> Application:
                 backend, ADMIN_ID,
                 checkout_enabled=_get_env("BERRY_TURNITIN_CHECKOUT_ENABLED") == "true",
                 admin_only=_get_env("BERRY_TURNITIN_ADMIN_ONLY", "true") != "false",
-                payment_page=send_payment_page,
+                payment_page=send_shop_payment_methods,
                 on_delivered=_announce_turnitin_delivered,
                 pending_order_guard=_offer_existing_unpaid_order)
             log.info("[TURNITIN] menu configured; checkout gate and admin-only restrictions active")

@@ -269,7 +269,9 @@ class TurnitinFlow:
             await self.respond(update,"ℹ️ Order sudah dalam pemprosesan. Semak My Turnitin Orders.")
             return
         await self.payment_page(context, update.effective_chat.id, user.id,
-            {"id":oid,"status":"pending","amount":out["amount"]},oid)
+            {"id":oid,"status":"pending","amount":out["amount"],
+             "product_name":f"Turnitin Services — {SERVICE_LABELS[code]}",
+             "quantity":1},oid)
 
     async def cancel(self, update, context, oid: str):
         if not self.private(update): return False
