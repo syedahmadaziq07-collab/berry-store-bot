@@ -2822,12 +2822,29 @@ async def send_payment_page(context, chat_id: int, user_id: int, order: dict, or
     )
 
     if _qr_file_id:
+        # Keep the owner-configured QR as the sole source of payment details.
+        # The artwork is presentation only; the original remains the fallback.
+        photo = _qr_file_id
         try:
-            qr_msg = await context.bot.send_photo(
-                chat_id=chat_id,
-                photo=_qr_file_id,
-                caption=caption,
-            )
+            from berry_payment_artwork import manual_qr_png
+            qr_file = await context.bot.get_file(_qr_file_id, read_timeout=8, connect_timeout=5)
+            if qr_file.file_size is not None and qr_file.file_size > 5_000_000:
+                raise ValueError("QR image too large for artwork")
+            raw_qr = await qr_file.download_as_bytearray(read_timeout=8, connect_timeout=5)
+            photo = await asyncio.to_thread(manual_qr_png, bytes(raw_qr))
+        except Exception as exc:
+            log.warning("[PAYMENT] manual artwork unavailable: %s", type(exc).__name__)
+        try:
+            if photo is not _qr_file_id:
+                try:
+                    qr_msg = await context.bot.send_photo(
+                        chat_id=chat_id, photo=photo, caption=caption)
+                except Exception:
+                    qr_msg = await context.bot.send_photo(
+                        chat_id=chat_id, photo=_qr_file_id, caption=caption)
+            else:
+                qr_msg = await context.bot.send_photo(
+                    chat_id=chat_id, photo=_qr_file_id, caption=caption)
             qr_sent = True
             track_flow_message(context, qr_msg, "payment_qr")
             log.info(f"[PAYMENT] QR sent via file_id order_id={order_id}")

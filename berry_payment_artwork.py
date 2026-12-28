@@ -5,7 +5,7 @@ from io import BytesIO
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 MY_TZ = ZoneInfo("Asia/Kuala_Lumpur")
 ASSETS = Path(__file__).resolve().parent
@@ -78,3 +78,23 @@ def paid_caption(order, order_id, *, demo=False, now=None):
         + (f"\nTotal: RM {order['amount']}" if order.get("amount") is not None else "")
         + ("\n\nNo real payment, order or wallet credit." if demo else "\n\nPayment verified by Berry Store.")
     )[:1024]
+
+
+def manual_qr_png(source: bytes):
+    """Frame the currently configured QR image without changing its contents."""
+    if not source or len(source) > 5_000_000:
+        raise ValueError("Invalid QR image size")
+    with Image.open(BytesIO(source)) as original:
+        if original.width * original.height > 16_000_000:
+            raise ValueError("QR image too large")
+        qr = ImageOps.exif_transpose(original).convert("RGB")
+    if min(qr.size) < 100:
+        raise ValueError("QR source too small")
+    canvas = _load("berry_manual_template.b64")
+    # Full source image, no crop/stretch, using a crisp nearest-neighbour fit.
+    # Keep the white margin clear around its edges.
+    qr = ImageOps.contain(qr, (438, 418), Image.Resampling.NEAREST)
+    if min(qr.size) < 100:
+        raise ValueError("QR source aspect ratio unsuitable for template")
+    canvas.paste(qr, (627 - qr.width // 2, 709 - qr.height // 2))
+    return _png(canvas, "berry-manual-payment.png")
