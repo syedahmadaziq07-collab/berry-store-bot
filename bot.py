@@ -590,6 +590,16 @@ async def _setting(key: str, fallback: str = "") -> str:
 from flask import Flask, jsonify, request, Response
 
 _app = Flask(__name__)
+# Staged HitPay sandbox only; no real checkout/payment integration enabled.
+_hitpay_sandbox = None
+if _get_env("BERRY_HITPAY_SANDBOX_ENABLED", "false").lower() == "true":
+    try:
+        from hitpay_staged import service_from_env, register_webhook
+        _hitpay_sandbox = service_from_env()
+        register_webhook(_app, _hitpay_sandbox)
+    except Exception as exc:
+        _hitpay_sandbox = None
+        log.warning("[HITPAY] sandbox unavailable: %s", type(exc).__name__)
 
 @_app.after_request
 def _protect_dashboard_responses(response):
@@ -7584,6 +7594,9 @@ def build_app() -> Application:
     # Isolated owner-only UI preview. Disabled unless explicitly enabled.
     from hitpay_prepare import register_preview
     register_preview(app, ADMIN_ID, _get_env("BERRY_HITPAY_PREVIEW", "false").lower() == "true")
+    if _hitpay_sandbox is not None:
+        from hitpay_staged import register_owner
+        register_owner(app, ADMIN_ID, _hitpay_sandbox)
     # Read-only owner auth check: no fal.ai model submission or wallet action.
     from berry_fal_authcheck import owner_fal_auth
     app.add_handler(CommandHandler("falauth", owner_fal_auth))
