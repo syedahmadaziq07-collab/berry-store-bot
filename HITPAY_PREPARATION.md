@@ -34,3 +34,53 @@ References:
 - https://docs.hitpayapp.com/apis/guide/embedded-qr-code-payments/domestic-qr
 - https://docs.hitpayapp.com/apis/guide/quickstarts/malaysia
 - https://core.telegram.org/bots/payments-stars
+
+
+## Queued for the first January 2027 deployment (not deployed)
+This draft adds a separate owner-only HitPay sandbox harness. Normal customer
+checkout and manual QR are not changed. The sandbox endpoint and commands are
+not registered unless the explicit sandbox flag is true. The adapter has no
+live URL and rejects live mode. No live credentials should be supplied.
+
+For an isolated test bot and durable staging database (a persistent disk, not
+Render ephemeral storage), configure secrets in the hosting dashboard:
+- BERRY_HITPAY_SANDBOX_ENABLED=true
+- BERRY_HITPAY_MODE=sandbox
+- BERRY_HITPAY_SANDBOX_API_KEY=<sandbox business API key>
+- BERRY_HITPAY_SANDBOX_WEBHOOK_SALT=<sandbox endpoint-specific salt>
+- BERRY_HITPAY_SANDBOX_DB_PATH=<absolute path on persistent staging storage>
+
+Register the sandbox HTTPS endpoint /webhooks/hitpay/sandbox in the **sandbox**
+HitPay dashboard. Subscribe to payment_request.completed; use the endpoint's
+salt (not the legacy API-key salt). Do not use a production webhook.
+
+Owner commands, on the isolated test bot:
+- /hitpay_sandbox product 10.00
+- /hitpay_sandbox wallet 10.00
+- /hitpay_sandbox turnitin 10.00
+- /hitpay_sandbox_status BERRY-SANDBOX-<reference>
+
+The three scenarios share the same sandbox ledger and QR/PAID template.
+A signed completion updates only this isolated test ledger. It must match the
+stored provider request, exact MYR amount, reference and successful DuitNow
+payment; duplicate provider payment IDs cannot be assigned to another request.
+An uncertain POST is not retried for the same reservation. Check the provider
+sandbox dashboard to reconcile, and never infer payment from a scan or tap.
+No production DB migration, wallet write, stock delivery or Turnitin upload.
+
+Local tests: python -m unittest test_hitpay_prepare test_hitpay_staged -v
+The mock tests do not prove real merchant or sandbox account acceptance.
+
+### Release gates
+- Keep the draft unmerged until the next approved deployment; no Render action
+  before 1 Jan 2027. Rebase/check other queued changes before merging.
+- Keep all sandbox flags off in production by default.
+- Test live sandbox credentials only with the isolated test bot and persistent
+  storage. Obtain HitPay approval for the actual business/catalog and payment
+  usage; obtain confirmation of the legitimate compliant sales channel.
+- Digital goods and services inside Telegram require Telegram Stars (XTR),
+  including top-ups used for those goods/services. Do not connect HitPay
+  payment completion to digital fulfillment in Telegram. If the merchant
+  operates a genuinely separate, permitted sales channel, a live HitPay
+  integration needs a separate review, durable transaction/fulfillment
+  implementation, reconciliation, and explicit launch approval.
