@@ -330,6 +330,21 @@ class TurnitinFlow:
         except Exception:
             pass
         if not rejected and not out.get("already_approved"):
+            # The approval RPC has succeeded; send the same branded receipt.
+            # Photo failures must never interfere with the Upload Assignment button.
+            try:
+                from berry_payment_artwork import paid_png, paid_caption
+                card_order = {"product_name": SERVICE_LABELS.get(out.get("plan"), "Turnitin Services")}
+                if out.get("amount") is not None:
+                    card_order["amount"] = f"{Decimal(str(out['amount'])):.2f}"
+                await context.bot.send_photo(
+                    chat_id=int(out["user_id"]),
+                    photo=await asyncio.to_thread(paid_png),
+                    caption=paid_caption(card_order, oid),
+                    read_timeout=10, write_timeout=10, connect_timeout=10,
+                )
+            except Exception as exc:
+                LOG.warning("[TURNITIN] approval card failed: %s", type(exc).__name__)
             try:
                 from telegram import InlineKeyboardButton,InlineKeyboardMarkup
                 await context.bot.send_message(chat_id=int(out["user_id"]),
