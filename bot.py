@@ -600,6 +600,16 @@ if _get_env("BERRY_HITPAY_SANDBOX_ENABLED", "false").lower() == "true":
     except Exception as exc:
         _hitpay_sandbox = None
         log.warning("[HITPAY] sandbox unavailable: %s", type(exc).__name__)
+# Production HitPay backend stays disabled by default. No Telegram checkout wiring.
+_hitpay_live = None
+if _get_env("BERRY_HITPAY_LIVE_ENABLED", "false").lower() == "true":
+    try:
+        from hitpay_live import service_from_env as live_service_from_env, register_live_webhook
+        _hitpay_live = live_service_from_env(SUPABASE_URL, SUPABASE_SERVICE_KEY, TENANT_ID)
+        register_live_webhook(_app, _hitpay_live)
+    except Exception as exc:
+        _hitpay_live = None
+        log.warning("[HITPAY] live unavailable: %s", type(exc).__name__)
 
 @_app.after_request
 def _protect_dashboard_responses(response):
