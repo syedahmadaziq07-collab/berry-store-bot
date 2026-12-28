@@ -3388,6 +3388,19 @@ async def _approve_order_core(context: ContextTypes.DEFAULT_TYPE, order_id: str)
         result = await _run_supabase("topup.approve.atomic",
             lambda: _topup_approve_atomic(order_id, ADMIN_ID), attempts=1, timeout=25)
         if not result.get("already_completed"):
+            # Branded receipt is additive; do not affect the atomic wallet credit.
+            try:
+                from berry_payment_artwork import paid_png, paid_caption
+                card_order = {"product_name": "Berry Credits Top Up",
+                              "amount": f"{Decimal(str(result['amount'])):.2f}"}
+                await context.bot.send_photo(
+                    chat_id=int(result["user_id"]),
+                    photo=await asyncio.to_thread(paid_png),
+                    caption=paid_caption(card_order, order_id),
+                    read_timeout=10, write_timeout=10, connect_timeout=10,
+                )
+            except Exception as exc:
+                log.warning("[TOPUP] approval card failed: %s", type(exc).__name__)
             try:
                 await context.bot.send_message(
                     chat_id=int(result["user_id"]),
